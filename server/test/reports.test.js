@@ -3,13 +3,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as P from './fixtures/mc-pages.js';
 import {
-  previousPeriod, monthBlocks, periodOf, assumptionsOf, grossMargin, marginGap, jobsSummary, staffSummary, tenureOf, cancellationSummary,
-  recurringBook, setEconomics, turnoverSummary, capacitySummary, buildOverview, buildCustomers, buildSales, buildCleaners, buildQuality, buildProfit,
-  reportSection, DEFAULT_ASSUMPTIONS, recurringMembers, basePoints, baseTrend, baseSummary, weekPoints, uniqueSets, buildRecurring,
+  previousPeriod, monthBlocks, periodOf, jobsSummary, staffSummary, tenureOf, cancellationSummary,
+  recurringBook, setRates, turnoverSummary, capacitySummary, buildOverview, buildCustomers, buildSales, buildCleaners, buildQuality, buildPricing,
+  reportSection, recurringMembers, basePoints, baseTrend, baseSummary, weekPoints, uniqueSets, buildRecurring,
 } from '../src/reports.js';
 
 const TODAY = '2026-12-02';
-const A = DEFAULT_ASSUMPTIONS; // $24/h, 0% on-cost, 6% supplies & fees, 40% target
 
 test('the period compared with', () => {
   assert.deepEqual(previousPeriod('2026-11-01', '2026-11-30'), { from: '2026-10-01', to: '2026-10-31' }, 'last month: the whole month before');
@@ -31,22 +30,6 @@ test('periods stop at yesterday; on a first day, today so far', () => {
   assert.throws(() => periodOf({ from: '2026-12-05', to: '2026-12-09' }, TODAY), /started/);
   assert.throws(() => periodOf({ from: '2025-01-01', to: '2026-11-30' }, TODAY), /up to a year/);
   assert.equal(periodOf({}, TODAY).from, '2026-12-01');
-});
-
-test('cost assumptions: defaults and limits', () => {
-  assert.deepEqual(assumptionsOf({}), A);
-  assert.deepEqual(assumptionsOf({ labour: '26.5', onCost: '12', variable: '-3', targetMargin: '120', targetRate: 'x' }), { labour: 26.5, onCost: 12, variable: 6, targetMargin: 40, targetRate: 50 });
-});
-
-test('gross margin from revenue and paid hours, and what reaching the target takes', () => {
-  const m = grossMargin(100000, 2500, A);
-  assert.deepEqual(m, { revenue: 100000, labour: 60000, variable: 6000, profit: 34000, margin: 34 });
-  const g = marginGap(m, 2500, A);
-  // Revenue R with 60,000 labour: R - 60,000 - 6% R = 40% R -> R = 111,111.11.
-  assert.equal(g.revenueNeeded, 11111.11);
-  // Or hours: 100,000 x (1 - 6% - 40%) / 24 = 2,250 -> 250 fewer.
-  assert.equal(g.fewerHours, 250);
-  assert.equal(marginGap(grossMargin(100000, 2000, A), 2000, A), null, 'at target: no gap');
 });
 
 const day = (date, done, extra = {}) => ({ date, total: { n: 0, amount: 0 }, done: { n: done[0], amount: done[1] }, pending: { n: 0, amount: 0 }, cancelled: { n: 0, amount: 0 }, moved: { n: 0, amount: 0 }, lockout: { n: 0, amount: 0 }, skipped: { n: 0, amount: 0 }, bumped: { n: 0, amount: 0 }, ...extra });
@@ -101,7 +84,7 @@ test('cancellations: tenure, reasons, value lost a month, teams split', () => {
   assert.deepEqual(own.reasons.map((r) => [r.reason, r.share]), [['Price', 66.7], ['Other', 33.3]]);
 });
 
-test('the recurring book and each service set\'s economics', () => {
+test('the recurring book and each service set\'s revenue per labour hour (no assumed costs)', () => {
   const sets = [
     { customer: 'Ada Example', frequency: 'Every Two Weeks', fee: 200, allowedHours: 4, complete: 2, closed: 0, revenue: 400, laborHours: 10, avgLaborHours: 5, lastRateChangeDays: 400 },
     { customer: 'Bo Example', frequency: 'Every Four Weeks', fee: 280, allowedHours: 5, complete: 1, closed: 1, revenue: 560, laborHours: 4, avgLaborHours: 4, lastRateChangeDays: 30 },
@@ -109,18 +92,19 @@ test('the recurring book and each service set\'s economics', () => {
   ];
   const b = recurringBook(sets);
   assert.deepEqual([b.sets, b.weekly, b.monthly], [2, 170, 736.67]);
-  const e = setEconomics(sets, A, 1.4);
+  const e = setRates(sets, 63);
   const ada = e[0];
-  // 5 h a visit x 1.4 paid x $24 = $168 labour a visit; at 40% margin and 6% fees: 168 / 0.54 = $311.11 -> $315.
-  assert.deepEqual([ada.visits, ada.labourHours, ada.perVisitHours, ada.overAllowed, ada.perLabourHour, ada.labour, ada.suggested, ada.increase], [2, 10, 5, 1, 40, 336, 315, 115]);
-  assert.equal(ada.margin, -0.0 + Math.round(((400 - 336 - 24) / 400) * 1000) / 10);
+  // 5 h a clean at the usual $63 an hour = $315.
+  assert.deepEqual([ada.visits, ada.labourHours, ada.perVisitHours, ada.overAllowed, ada.perLabourHour, ada.atUsual, ada.belowUsual], [2, 10, 5, 1, 40, 315, 115]);
+  assert.equal(ada.margin, undefined, 'no margins: costs are not assumed');
   assert.deepEqual([e[1].visits, e[1].labourHours], [1, 4], "MaidCentral's closed cleans are completed ones already closed out: not counted twice");
-  const p = buildProfit({ sets: { sets }, staff: { cleaners: [cleaner('Ada Example', { jobHours: 100, clockHours: 140 })] } }, { period: { from: '2026-11-01', to: '2026-11-30' }, A });
-  assert.equal(p.paidFactor, 1.4);
-  assert.deepEqual(p.review.map((r) => r.customer), ['Ada Example', 'Bo Example'].filter((n) => p.review.some((r) => r.customer === n)));
-  assert.equal(p.review[0].customer, 'Ada Example');
+  const p = buildPricing({ sets: { sets } }, { period: { from: '2026-11-01', to: '2026-11-30' } });
+  // Usual rate: (400 + 560 + 300) / (10 + 4 + 6) = $63 a labour hour.
+  assert.equal(p.usualRate, 63);
+  assert.deepEqual(p.below.map((r) => r.customer), ['Ada Example'], 'Ada brings $40 an hour against the usual $63');
   assert.deepEqual(p.stale.map((r) => r.customer), ['Ada Example']);
   assert.deepEqual(p.slow.map((r) => r.customer), ['Ada Example'], '5 h against 4 allowed');
+  assert.equal(p.totals.margin, undefined);
   assert.ok(p.insights.length >= 2);
 });
 
@@ -136,17 +120,17 @@ test('headcount and turnover from the weekly rows; open hours ahead', () => {
   assert.deepEqual([c.revenue, c.jobs, c.staffedDays, c.scheduledHours, c.openHours, c.lastStaffedDay], [9000, 43, 1, 96, 8, '2026-12-02']);
 });
 
-const ctx = { today: TODAY, period: { from: '2026-11-01', to: '2026-11-30', days: 30 }, previous: { from: '2026-10-01', to: '2026-10-31' }, A, blocks: monthBlocks(TODAY, 6), months: 6 };
+const ctx = { today: TODAY, period: { from: '2026-11-01', to: '2026-11-30', days: 30 }, previous: { from: '2026-10-01', to: '2026-10-31' }, blocks: monthBlocks(TODAY, 6), months: 6 };
 
 test('overview: headline numbers and findings', () => {
   const jobs = { days: [day('2026-11-02', [400, 90000], { skipped: { n: 40, amount: 9000 }, cancelled: { n: 5, amount: 1000 } }), day('2026-10-02', [380, 85000])] };
   const staff = { cleaners: [cleaner('Ada Example', { jobHours: 1500, clockHours: 2500 })] };
   const o = buildOverview({ jobs, staff, staffPrev: staff, cancels: { list: [cancel('Ada Example', '2026-11-03', { clientSince: '2026-10-01' }), cancel('Bo Example', '2026-11-04', { clientSince: '2026-10-01', reason: 'Other' }), cancel('Cy Example', '2026-11-05', { reason: 'Other' })] }, sales: { company: { salesRecurring: 3, lossRecurring: 5, salesRecurringWeekly: 300, lossRecurringWeekly: 520, netGainWeekly: -220 } } }, ctx);
   assert.equal(o.jobs.now.revenue, 90000);
-  assert.equal(o.margin.now.margin, 27.3); // 90,000 - 60,000 - 5,400 = 24,600
+  assert.equal(o.margin, undefined, 'no gross margin: costs are not assumed');
   assert.equal(o.perPaidHour.now, 36);
   const text = o.insights.map((i) => i.text).join('\n');
-  assert.match(text, /Gross margin is 27.3% against your 40% target/);
+  assert.doesNotMatch(text, /margin/i);
   assert.match(text, /Skipped and cancelled visits cost \$10,000/);
   assert.match(text, /shrank by \$220 a week/);
   assert.match(text, /2 of the 3 cancellations came within 3 months/);
@@ -222,8 +206,8 @@ test('a section reads MaidCentral once per report and lists a report it could no
       throw new Error(`unexpected ${path} ${JSON.stringify(q)}`);
     },
   };
-  const r = await reportSection(mc, 'profit', { from: '2026-11-01', to: '2026-11-30' });
-  assert.equal(r.section, 'profit');
+  const r = await reportSection(mc, 'pricing', { from: '2026-11-01', to: '2026-11-30' });
+  assert.equal(r.section, 'pricing');
   assert.deepEqual(r.problems.map((p) => p.report), ['Gross Profit by Service Set']);
   assert.equal(r.totals.sets, 0);
   await assert.rejects(reportSection(mc, 'nope', {}), /Unknown report/);
@@ -278,4 +262,26 @@ test('unique recurring customers over time: highest, lowest, frequency mix', () 
   assert.deepEqual(r.points.at(-1).frequencies, { 'Every Two Weeks': 0, 'Every Four Weeks': 2 });
   assert.deepEqual(r.summary.months.at(-1).frequencies, r.points.at(-1).frequencies, 'the table rows carry the frequency mix');
   assert.match(r.insights.map((i) => i.text).join(' '), /every two weeks -1 \(1 → 0\), every four weeks \+1 \(1 → 2\)/);
+});
+
+test('monthly churn: left ÷ customers at the start, with returning customers and those who came back', () => {
+  const set = (customer) => ({ customer, frequency: 'Every Two Weeks', fee: 200 });
+  const pt = (label, date, names, partial = false) => ({ label, month: label, date, partial, members: recurringMembers(names.map(set)) });
+  // Jun: A B C D. Jul: Bo left (came back in Sep), Di left for good, Ed joined. Aug: Flo joined.
+  // Sep: Bo back (returning). Now (Dec 1, partial): no change.
+  const points = [
+    pt('Jun', '2026-06-30', ['Ada Example', 'Bo Example', 'Cy Example', 'Di Example']),
+    pt('Jul', '2026-07-31', ['Ada Example', 'Cy Example', 'Ed Example']),
+    pt('Aug', '2026-08-31', ['Ada Example', 'Cy Example', 'Ed Example', 'Flo Example']),
+    pt('Sep', '2026-09-30', ['Ada Example', 'Bo Example', 'Cy Example', 'Ed Example', 'Flo Example']),
+    pt('Now', '2026-10-01', ['Ada Example', 'Bo Example', 'Cy Example', 'Ed Example', 'Flo Example'], true),
+  ];
+  const t = baseTrend(points);
+  assert.deepEqual([t[1].start, t[1].left, t[1].cameBack, t[1].notBack, t[1].churn, t[1].churnNotBack], [4, 2, 1, 1, 50, 25]);
+  assert.deepEqual([t[3].joined, t[3].returning, t[3].brandNew], [1, 1, 0], 'Bo came back: a returning customer, not a new one');
+  assert.deepEqual(t[1].leftList.map((x) => [x.customer, x.cameBack]).sort(), [['Bo Example', true], ['Di Example', false]]);
+  const b = baseSummary(t);
+  // Full months only (not the partial "now"): 2 left of 4 + 0 of 3 + 0 of 4 = 2 / 11.
+  assert.deepEqual([b.churn.average, b.churn.averageNotBack, b.churn.steps, b.churn.last.label, b.churn.last.churn], [18.2, 9.1, 3, 'Sep', 0]);
+  assert.deepEqual([b.returning, b.brandNew, b.cameBack], [1, 2, 1]);
 });

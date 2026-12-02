@@ -7,7 +7,7 @@ import { TAB_NAMES, fmtDay } from './reports/ui.jsx';
 import Overview from './reports/Overview.jsx';
 import Recurring from './reports/Recurring.jsx';
 import Money from './reports/Money.jsx';
-import Profit from './reports/Profit.jsx';
+import Pricing from './reports/Pricing.jsx';
 import Sales from './reports/Sales.jsx';
 import Customers from './reports/Customers.jsx';
 import Cleaners from './reports/Cleaners.jsx';
@@ -16,20 +16,10 @@ import Explain from './reports/Explain.jsx';
 
 // Reports: the business's numbers from MaidCentral's own reports, arranged by the question
 // they answer, for a period compared with the one before. The server reads and works out
-// everything (server/src/reports.js); costs are the office's own assumptions, kept in this
-// browser and sent with each request.
+// everything (server/src/reports.js). Nothing is estimated from assumed costs.
 
-const DEFAULTS = { labour: 24, onCost: 0, variable: 6, targetMargin: 40, targetRate: 50 };
-const KEY = 'reports:assumptions';
-const loadAssumptions = () => {
-  try {
-    return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) || '{}') };
-  } catch {
-    return DEFAULTS;
-  }
-};
-const TABS = ['overview', 'recurring', 'money', 'profit', 'sales', 'customers', 'cleaners', 'quality', 'explain'];
-const VIEWS = { overview: Overview, recurring: Recurring, money: Money, profit: Profit, sales: Sales, customers: Customers, cleaners: Cleaners, quality: Quality };
+const TABS = ['overview', 'recurring', 'money', 'pricing', 'sales', 'customers', 'cleaners', 'quality', 'explain'];
+const VIEWS = { overview: Overview, recurring: Recurring, money: Money, pricing: Pricing, sales: Sales, customers: Customers, cleaners: Cleaners, quality: Quality };
 
 const iso = (d) => d.toISOString().slice(0, 10);
 const addDays = (s, n) => iso(new Date(Date.parse(`${s}T00:00:00Z`) + n * 86_400_000));
@@ -58,9 +48,6 @@ export default function Reports({ onError }) {
   const [custom, setCustom] = useState({ from: P[1][2], to: P[1][3] });
   const [months, setMonths] = useState('6');
   const [rec, setRec] = useState({ by: 'month', span: '12' }); // the Recurring customers tab's own view
-  const [A, setA] = useState(loadAssumptions);
-  const [sentA, setSentA] = useState(A); // sent to the server a moment after typing stops
-  const [showCosts, setShowCosts] = useState(false);
   const [prog, setProg] = useState(null);
   const [lastData, setLastData] = useState(null);
   const period = pick === 'custom' ? custom : { from: P.find((p) => p[0] === pick)[2], to: P.find((p) => p[0] === pick)[3] };
@@ -69,17 +56,8 @@ export default function Reports({ onError }) {
     history.replaceState(null, '', `/reports${t === 'overview' ? '' : `?tab=${t}`}`);
     scrollTo({ top: 0 });
   };
-  useEffect(() => {
-    try {
-      localStorage.setItem(KEY, JSON.stringify(A));
-    } catch {
-      /* private window: kept for this visit only */
-    }
-    const t = setTimeout(() => setSentA(A), 600);
-    return () => clearTimeout(t);
-  }, [A]);
   const section = tab === 'explain' ? null : tab;
-  const q = section === 'recurring' ? { by: rec.by, span: rec.span } : { from: period.from, to: period.to, months, ...sentA };
+  const q = section === 'recurring' ? { by: rec.by, span: rec.span } : { from: period.from, to: period.to, months };
   const r = useLoad(() => (section ? api.reportSection(section, q) : Promise.resolve(null)), `${section}|${JSON.stringify(q)}`, onError);
   const d = r.data?.section === section ? r.data : null;
   useEffect(() => {
@@ -91,7 +69,6 @@ export default function Reports({ onError }) {
     const t = setInterval(() => api.reportsStatus().then((x) => setProg(x.progress)).catch(() => {}), 1200);
     return () => clearInterval(t);
   }, [r.loading, section]);
-  const setNum = (k) => (e) => setA({ ...A, [k]: e.target.value === '' ? '' : Number(e.target.value) });
   const View = section ? VIEWS[section] : null;
   const checked = useLoad(() => (tab === 'explain' ? api.reportsChecked() : Promise.resolve(null)), `checked|${tab}`, onError);
   const dim = r.loading && d;
@@ -101,7 +78,6 @@ export default function Reports({ onError }) {
       <PageHeader
         title="Reports"
         subtitle="Your numbers from MaidCentral's own reports, compared with the period before, with what stands out."
-        actions={<button className="btn ghost" onClick={() => setShowCosts(!showCosts)}><Icon name="money" size={15} /> Cost assumptions</button>}
       />
       {tab !== 'recurring' && tab !== 'explain' && <div className="toolbar kpi-toolbar">
         <div className="chips">
@@ -118,18 +94,6 @@ export default function Reports({ onError }) {
           <select value={months} onChange={(e) => setMonths(e.target.value)}><option value="6">6 months</option><option value="12">12 months</option></select>
         </label>
       </div>}
-      {showCosts && (
-        <Card title="Cost assumptions" actions={<button className="btn ghost sm" onClick={() => setA(DEFAULTS)}>Reset</button>}>
-          <div className="kpi-costs">
-            <label className="field"><span>Wage per paid hour</span><input type="number" step="0.5" min="0" value={A.labour} onChange={setNum('labour')} /><small>Average, before taxes</small></label>
-            <label className="field"><span>Payroll taxes & benefits (%)</span><input type="number" step="1" min="0" value={A.onCost} onChange={setNum('onCost')} /><small>Added on top of the wage</small></label>
-            <label className="field"><span>Supplies, card fees & other (% of revenue)</span><input type="number" step="0.5" min="0" value={A.variable} onChange={setNum('variable')} /></label>
-            <label className="field"><span>Target gross margin (%)</span><input type="number" step="1" min="0" value={A.targetMargin} onChange={setNum('targetMargin')} /></label>
-            <label className="field"><span>Target revenue per paid hour</span><input type="number" step="1" min="0" value={A.targetRate} onChange={setNum('targetRate')} /></label>
-          </div>
-          <p className="muted small">Kept in this browser. Paid hours are cleaners' clocked hours in MaidCentral; its payroll isn't read, so margins are estimates from these figures.</p>
-        </Card>
-      )}
       <Tabs value={tab} onChange={setTab} tabs={TABS.map((t) => [t, TAB_NAMES[t]])} />
       {section && <ErrorNote error={r.error} />}
       {section && r.loading && !d && (
@@ -150,10 +114,10 @@ export default function Reports({ onError }) {
               <Icon name="alert" size={16} /> Some of MaidCentral's reports couldn't be read, so parts of this page are missing: {d.problems.map((p) => `${p.report} (${p.message})`).join('; ')}
             </div>
           )}
-          <View d={d} A={d.assumptions} onTab={setTab} rec={rec} setRec={setRec} />
+          <View d={d} onTab={setTab} rec={rec} setRec={setRec} />
         </div>
       )}
-      {tab === 'explain' && <Explain data={checked.data?.checked?.length ? checked.data : lastData} A={{ ...DEFAULTS, ...sentA }} />}
+      {tab === 'explain' && <Explain data={checked.data?.checked?.length ? checked.data : lastData} />}
     </>
   );
 }

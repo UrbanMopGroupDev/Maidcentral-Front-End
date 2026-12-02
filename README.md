@@ -156,15 +156,20 @@ browser ── /auth/*, /api/* ──> server (Express) ── your MaidCentral 
     arranged by the question they answer, for a period compared with the one before (a month
     with the month before) and month by month (6 or 12 months), with plain findings ("What
     stands out"), sortable lists and CSV downloads. Tabs:
-    - Overview: revenue, estimated gross margin, revenue per paid hour, time on jobs, what
+    - Overview: revenue, unique recurring customers and monthly churn, revenue per paid hour, time on jobs, what
       skips and cancellations cost, booked for the next 7 days (vs a week ago), net recurring
       change, lead-to-sale rate, cancellations, cleaner turnover, scorecards, open hours.
-    - Money: revenue, booked, skipped, cancelled, lock-outs, margin by month, day by day and
+    - Recurring customers: unique recurring customers month by month (up to 5 years, from the
+      first month with visits) or week by week (13–52 weeks): each customer counted once if
+      they have a recurring service with a visit in the 5 weeks before; joined (new or
+      returning), left (and whether they came back), monthly churn (left ÷ customers at the
+      start of the month, and "not back"), the frequency mix and weekly value, with names.
+    - Money: revenue, booked, skipped, cancelled, lock-outs, revenue per paid hour by month, day by day and
       by weekday, recurring revenue gained and lost by week, the next 7 and 30 days.
-    - Profit & pricing: each service set's estimated margin (its usual labour hours per
-      clean, paid time between jobs shared out, the office's wage); a price review list
-      with the price that reaches the target margin; prices unchanged for 12+ months; cleans
-      that take longer than allowed; margin by frequency, zone, team and lead source.
+    - Pricing: each service set's revenue per labour hour (no assumed costs), customers well
+      under the usual rate with the price at that rate, cleans that take longer than allowed,
+      prices unchanged for 12+ months, revenue per labour hour by frequency, zone, team and
+      lead source.
     - Sales: leads, quotes, sales, recurring sold and lost (weekly value), by lead source,
       by person, by month, and the period's sales and losses.
     - Customers: is the recurring base growing? The recurring customers at each month end
@@ -192,10 +197,8 @@ browser ── /auth/*, /api/* ──> server (Express) ── your MaidCentral 
     still show. Not used: Customer Income (it appears to count moved visits twice, so it runs
     above the cleans done), Customer Retention (its results need a form
     post; Customer Stats covers it), Spotlight (no goals set in MaidCentral), Employee
-    Productivity (Employee Stats includes it). Costs (wage per paid hour, payroll taxes and
-    benefits, supplies and fees as % of revenue, target margin, target revenue per paid
-    hour) are the office's own assumptions, kept in the browser and sent with each request;
-    MaidCentral's payroll isn't read.
+    Productivity (Employee Stats includes it). No gross profit or margin is shown: MaidCentral's
+    payroll isn't read and nothing is estimated from assumed costs.
   - Double bookings (`server/src/conflicts.js`, Openings › Double bookings tab,
     `/api/conflicts`): two real bookings on the same team whose times overlap, and
     back-to-back bookings with less time between them than the drive (road times). Read

@@ -1,11 +1,9 @@
 // Overview: the headline numbers for the period, against the period before, and what stands out.
 import { Kpi, Kpis, Insights, SectionTitle, BarChart, Columns, Table, $, $2, pct, num, signed$, fmtDay, weekday } from './ui.jsx';
 
-export default function Overview({ d, A, onTab }) {
+export default function Overview({ d, onTab }) {
   const j = d.jobs.now;
   const jb = d.jobs.before;
-  const m = d.margin.now;
-  const mb = d.margin.before;
   const st = d.staff.now;
   const sb = d.staff.before;
   const s = d.sales.now;
@@ -19,8 +17,8 @@ export default function Overview({ d, A, onTab }) {
       <Kpis>
         {base?.last && <Kpi label="Recurring customers" value={num(base.last.customers)} now={base.last.customers} before={base.first.customers} vs={`end of ${base.first.month || base.first.label}`} tone={base.change < 0 ? 'bad' : base.change > 0 ? 'ok' : ''} help="Unique customers with a recurring service that had a visit in the last 5 weeks, against the first month end shown. The Recurring customers tab has them over time, with who joined and who left." hint={base.joined != null ? `+${base.joined} joined · −${base.left} left · ${$(base.last.weekly)}/wk` : null} />}
         <Kpi label="Revenue" value={$(j?.revenue)} now={j?.revenue} before={jb?.revenue} help="Cleans marked Completed or Closed in MaidCentral (its Job Count report), at their price." hint={j ? `${num(j.cleans)} cleans · avg ${$(j.avgClean)}` : null} />
-        <Kpi label="Gross margin (est.)" value={pct(m?.margin)} now={m?.margin} before={mb?.margin} kind="pct" tone={m?.margin != null && m.margin < A.targetMargin ? 'warn' : ''} help="Revenue minus paid hours × your wage and the supplies & fees share, from Cost assumptions." hint={m ? `gross profit ${$(m.profit)} · target ${A.targetMargin}%` : 'needs Employee Stats'} />
-        <Kpi label="Revenue per paid hour" value={$2(d.perPaidHour.now)} now={d.perPaidHour.now} before={d.perPaidHour.before} tone={d.perPaidHour.now != null && d.perPaidHour.now < A.targetRate ? 'warn' : ''} help="Revenue ÷ cleaners' clocked hours (MaidCentral's Employee Stats), driving and gaps included." hint={st ? `${num(st.clockHours)} paid hours · target ${$(A.targetRate)}` : null} />
+        {base?.churn?.last && <Kpi label={`Monthly churn (${base.churn.last.month})`} value={pct(base.churn.last.churn)} now={base.churn.last.churn} before={base.churn.before?.churn} kind="pct" lowerIsBetter tone={base.churn.last.churn >= 8 ? 'warn' : ''} help="Recurring customers who left in the month ÷ recurring customers at its start. The Recurring customers tab has every month." hint={`${base.churn.last.left} of ${base.churn.last.start} left · avg ${pct(base.churn.average)} a month`} />}
+        <Kpi label="Revenue per paid hour" value={$2(d.perPaidHour.now)} now={d.perPaidHour.now} before={d.perPaidHour.before} help="Revenue ÷ cleaners' clocked hours (MaidCentral's Employee Stats), driving and gaps included." hint={st ? `${num(st.clockHours)} paid hours` : null} />
         <Kpi label="Time on jobs" value={pct(st?.onJobsShare)} now={st?.onJobsShare} before={sb?.onJobsShare} kind="pct" help="Hours on jobs ÷ paid (clocked) hours. The rest is driving, waiting and gaps between cleans." hint={st ? `${num(st.jobHours)} of ${num(st.clockHours)} hours` : null} />
         <Kpi label="Lost to skips & cancellations" value={$(j?.lost.amount)} now={j?.lost.amount} before={jb?.lost.amount} lowerIsBetter tone={j?.lostShare >= 10 ? 'bad' : j?.lostShare >= 5 ? 'warn' : ''} help="The price of visits that were skipped or cancelled (MaidCentral's Job Count report)." hint={j ? `${pct(j.lostShare)} of booked · ${num(j.lost.n)} visits` : null} />
         <Kpi label="Booked, next 7 days" value={$(d.ahead?.revenue)} now={d.ahead?.revenue} before={d.ahead?.weekAgo} vs="a week ago" help="What's booked for today and the next 6 days, compared with how the same days looked 7 days ago (MaidCentral's Revenue Future)." hint={d.ahead ? `${num(d.ahead.jobs)} cleans` : null} />

@@ -1,13 +1,11 @@
-// Money: revenue, what skips and cancellations cost, gross margin, recurring revenue gained and
+// Money: revenue, what skips and cancellations cost, revenue per paid hour, recurring revenue gained and
 // lost, and what's booked ahead.
 import { Kpi, Kpis, Insights, SectionTitle, BarChart, Charts, Table, HBars, $, $2, pct, num, signed$, fmtDay, fmtDate, weekday } from './ui.jsx';
 import { Card } from '../ui.jsx';
 
-export default function Money({ d, A }) {
+export default function Money({ d }) {
   const n = d.now;
   const b = d.before;
-  const m = d.margin.now;
-  const mb = d.margin.before;
   const months = d.months || [];
   const rec = d.recurring;
   return (
@@ -18,8 +16,7 @@ export default function Money({ d, A }) {
         <Kpi label="Skipped" value={$(n.skipped.amount)} now={n.skipped.amount} before={b.skipped.amount} lowerIsBetter tone={n.skipShare >= 10 ? 'bad' : n.skipShare >= 5 ? 'warn' : ''} hint={`${num(n.skipped.n)} visits · ${pct(n.skipShare)} of booked`} />
         <Kpi label="Cancelled" value={$(n.cancelled.amount)} now={n.cancelled.amount} before={b.cancelled.amount} lowerIsBetter hint={`${num(n.cancelled.n)} visits · ${pct(n.cancelShare)} of booked`} />
         <Kpi label="Revenue per working day" value={$(n.perWorkDay)} now={n.perWorkDay} before={b.perWorkDay} hint={`${n.workDays} days with cleans`} />
-        <Kpi label="Gross margin (est.)" value={pct(m?.margin)} now={m?.margin} before={mb?.margin} kind="pct" tone={m?.margin != null && m.margin < A.targetMargin ? 'warn' : ''} help="(Revenue − paid hours × wage − supplies & fees) ÷ revenue, from your Cost assumptions." hint={m ? `target ${A.targetMargin}%` : 'needs Employee Stats'} />
-        <Kpi label="Gross profit (est.)" value={$(m?.profit)} now={m?.profit} before={mb?.profit} hint={m ? `labour ${$(m.labour)} · supplies & fees ${$(m.variable)}` : null} />
+        <Kpi label="Revenue per paid hour" value={$2(d.perPaidHour.now)} now={d.perPaidHour.now} before={d.perPaidHour.before} help="Revenue ÷ cleaners' clocked hours (MaidCentral's Employee Stats)." />
         <Kpi label="Paid hours" value={num(d.paidHours.now)} now={d.paidHours.now} before={d.paidHours.before} lowerIsBetter={false} help="Cleaners' clocked hours in the period (MaidCentral's Employee Stats)." hint={d.paidHours.now ? `${$2(n.revenue / d.paidHours.now)} revenue per hour` : null} />
         {n.pending.n > 0 && <Kpi label="Not closed yet" value={num(n.pending.n)} noChange help="Visits in the period still Pending in MaidCentral: not counted as revenue until they're completed or closed." hint={$(n.pending.amount)} />}
         {n.lockout.n > 0 && <Kpi label="Lock-outs" value={num(n.lockout.n)} now={n.lockout.n} before={b.lockout.n} lowerIsBetter hint={$(n.lockout.amount)} />}
@@ -28,12 +25,12 @@ export default function Money({ d, A }) {
 
       {months.length > 1 && (
         <>
-          <SectionTitle help="Each month from MaidCentral's Job Count report; margin and revenue per paid hour use its Employee Stats for the month. The current month is so far (lighter bar).">Month by month</SectionTitle>
+          <SectionTitle help="Each month from MaidCentral's Job Count report; revenue per paid hour uses its Employee Stats for the month. The current month is so far (lighter bar).">Month by month</SectionTitle>
           <Charts>
             <BarChart title="Revenue" rows={months} value={(x) => x.revenue} format={(v) => $(v)} detail={(x) => `${num(x.cleans)} cleans`} />
-            <BarChart title="Gross margin (est.)" rows={months} value={(x) => x.margin} format={(v) => pct(v)} target={A.targetMargin} targetLabel={`Your ${A.targetMargin}% target`} help={`The line is your ${A.targetMargin}% target.`} />
+            <BarChart title="Average clean" rows={months} value={(x) => x.avgClean} format={(v) => $(v)} detail={(x) => `${num(x.cleans)} cleans`} />
             <BarChart title="Lost to skips & cancellations" rows={months} value={(x) => x.lostShare} format={(v) => pct(v)} help="Skipped and cancelled visits' price ÷ everything booked." detail={(x) => $(x.skipped + x.cancelled)} />
-            <BarChart title="Revenue per paid hour" rows={months} value={(x) => x.perPaidHour} format={(v) => $2(v)} target={A.targetRate} targetLabel={`Your ${$(A.targetRate)} target`} />
+            <BarChart title="Revenue per paid hour" rows={months} value={(x) => x.perPaidHour} format={(v) => $2(v)} />
           </Charts>
           <Table title="By month" file="money-by-month" rows={[...months].reverse()} limit={13} cols={[
             { key: 'label', label: 'Month', format: (v, r) => `${v}${r.partial ? ' (so far)' : ''}`, sort: (r) => r.from },
@@ -46,9 +43,6 @@ export default function Money({ d, A }) {
             { key: 'lostShare', label: 'Lost %', num: true, format: (v) => pct(v) },
             { key: 'paidHours', label: 'Paid hours', num: true, format: (v) => num(v) },
             { key: 'perPaidHour', label: 'Per paid hour', num: true, format: (v) => $2(v) },
-            { key: 'labour', label: 'Labour (est.)', num: true, format: (v) => $(v) },
-            { key: 'profit', label: 'Gross profit (est.)', num: true, format: (v) => $(v) },
-            { key: 'margin', label: 'Margin', num: true, format: (v) => pct(v) },
           ]} />
         </>
       )}

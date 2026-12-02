@@ -1,12 +1,12 @@
 // How it's worked out: where each number comes from in MaidCentral, and when each report was read.
 import { Card } from '../ui.jsx';
-import { $2, fmtDate } from './ui.jsx';
+import { fmtDate } from './ui.jsx';
 
 const SOURCES = [
   ['Revenue, cleans, booked, skipped, cancelled, lock-outs', 'Job Count Status by Date', 'Each day\'s visits by status, with their price. Revenue is Closed/Completed. "Booked" is every visit on the books except the old copies of moved and bumped visits (they count once, on their new date). A month is read once and kept; past months for 6 hours, the current one for 10 minutes.'],
   ['Paid hours, hours on jobs, lates, days off, scorecards per cleaner', 'Employee Stats', 'Including people who have left in the period. Paid hours are clocked hours. Revenue per paid hour on the Overview and Money tabs is the Job Count revenue ÷ these hours. MaidCentral\'s own per-cleaner revenue and efficiency are shown as they are on the Cleaners tab.'],
-  ['Gross margin and gross profit (estimated)', 'Job Count + Employee Stats + your Cost assumptions', 'Revenue − paid hours × wage × (1 + payroll taxes & benefits) − supplies, card fees & other (% of revenue). MaidCentral\'s payroll isn\'t read, so this is an estimate from your own figures.'],
-  ['Profit & pricing', 'Gross Profit by Service Set', 'Every service set with cleans in the period: price, allowed hours, frequency, rate history, cleans by status, revenue and labour hours (MaidCentral\'s "Closed" cleans are completed ones already closed out, so they aren\'t counted twice). A clean\'s usual hours are its labour hours ÷ completed cleans in the period. Paid time between jobs is shared out by paid hours ÷ job hours (Employee Stats). The suggested price is what reaches your target margin at the clean\'s usual hours, rounded up to $5.'],
+  ['Pricing', 'Gross Profit by Service Set', 'Every service set with cleans in the period: price, allowed hours, frequency, rate history, cleans by status, revenue and labour hours (MaidCentral\'s "Closed" cleans are completed ones already closed out, so they aren\'t counted twice). A clean\'s usual hours are its labour hours ÷ completed cleans in the period. Your usual rate is revenue ÷ labour hours across all of them; "at your usual rate" is a clean\'s usual hours × that rate, rounded up to $5. No costs are assumed and no margins are worked out.'],
+  ['Monthly churn', 'Gross Profit by Service Set (the recurring counts)', 'Recurring customers who left during the month ÷ recurring customers at its start (the month end before). "Not back" leaves out customers who left and were counted again later (a break, not a loss). The current month so far isn\'t included in averages.'],
   ['Leads, quotes, sales and recurring lost', 'Sales KPI', 'MaidCentral\'s own counts and its weekly value for recurring customers (a price spread over the weeks between cleans). Lead sources come from each lead, quote and sale.'],
   ['Recurring revenue gained and lost by week', 'Revenue by Week', 'This year\'s weeks, as MaidCentral shows them.'],
   ['Next 7 days, last 7 days', 'Revenue Future and Revenue Past', 'The Kiosk figures: booked revenue per day now and as it stood 7 days earlier.'],
@@ -20,7 +20,7 @@ const SOURCES = [
   ['Scorecards', 'Scorecard Results', 'Scores 0–4 for cleans in the period. Concerns are 0–2. Compared with the same number of days just before.'],
 ];
 
-export default function Explain({ data, A }) {
+export default function Explain({ data }) {
   return (
     <>
       <Card title="Where each number comes from">
@@ -32,9 +32,6 @@ export default function Explain({ data, A }) {
             </div>
           ))}
         </dl>
-      </Card>
-      <Card title="Your cost assumptions">
-        <p className="small">Wage {$2(A.labour)} per paid hour{A.onCost ? ` + ${A.onCost}% payroll taxes & benefits` : ''}; supplies, card fees & other {A.variable}% of revenue; target gross margin {A.targetMargin}%; target revenue per paid hour {$2(A.targetRate)}. Change them with Cost assumptions (kept in this browser).</p>
       </Card>
       <Card title="The comparisons">
         <p className="small">A period that starts on the 1st compares with the same days of the month before (a whole month with the whole month before). Any other period compares with the same number of days just before it. Periods stop at yesterday, so a month so far compares fairly; on a month's first day it shows today so far.</p>

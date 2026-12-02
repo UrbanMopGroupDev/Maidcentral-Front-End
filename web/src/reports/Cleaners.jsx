@@ -3,7 +3,7 @@
 // hired (Employee Turnover).
 import { Kpi, Kpis, Insights, SectionTitle, BarChart, Charts, Table, Flags, $, $2, pct, num, fmtDate } from './ui.jsx';
 
-export default function Cleaners({ d, A }) {
+export default function Cleaners({ d }) {
   const n = d.now;
   const b = d.before;
   const months = d.months || [];
@@ -14,7 +14,7 @@ export default function Cleaners({ d, A }) {
         <Kpi label="Cleaners who worked" value={num(n?.cleaners)} now={n?.cleaners} before={b?.cleaners} hint={n ? `${num(n.daysWorked)} days worked` : null} />
         <Kpi label="Paid hours" value={num(n?.clockHours)} now={n?.clockHours} before={b?.clockHours} help="Clocked hours (MaidCentral's Employee Stats)." hint={n ? `${num(n.jobHours)} on jobs` : null} />
         <Kpi label="Time on jobs" value={pct(n?.onJobsShare)} now={n?.onJobsShare} before={b?.onJobsShare} kind="pct" help="Hours on jobs ÷ paid hours, for everyone together." />
-        <Kpi label="Revenue per paid hour" value={$2(d.perPaidHour.now)} now={d.perPaidHour.now} before={d.perPaidHour.before} tone={d.perPaidHour.now != null && d.perPaidHour.now < A.targetRate ? 'warn' : ''} help="Revenue (Job Count) ÷ paid hours (Employee Stats)." hint={`target ${$(A.targetRate)}`} />
+        <Kpi label="Revenue per paid hour" value={$2(d.perPaidHour.now)} now={d.perPaidHour.now} before={d.perPaidHour.before} help="Revenue (Job Count) ÷ paid hours (Employee Stats)." />
         <Kpi label="Late days" value={num(n?.late)} now={n?.late} before={b?.late} lowerIsBetter hint={n?.daysWorked ? `${pct((n.late / n.daysWorked) * 100)} of days worked` : null} />
         <Kpi label="Scorecards" value={n?.scoreAverage != null ? `${n.scoreAverage} / 4` : '–'} now={n?.scoreAverage} before={b?.scoreAverage} hint={n ? `${num(n.scorecards.s4 + n.scorecards.s3 + n.scorecards.s2 + n.scorecards.s1 + n.scorecards.s0)} answers · ${pct(n.concernShare, 0)} concerns` : null} />
         <Kpi label="Cleaners now" value={num(team.headcountNow)} noChange help="MaidCentral's Employee Turnover Annual, latest week." hint={team.period ? `+${team.period.hired} hired · −${team.period.terminated} left in period` : null} />
@@ -51,7 +51,7 @@ export default function Cleaners({ d, A }) {
         <>
           <SectionTitle>Month by month</SectionTitle>
           <Charts>
-            <BarChart title="Revenue per paid hour" rows={months} value={(x) => x.perPaidHour} format={(v) => $2(v)} target={A.targetRate} targetLabel={`Your ${$(A.targetRate)} target`} />
+            <BarChart title="Revenue per paid hour" rows={months} value={(x) => x.perPaidHour} format={(v) => $2(v)} />
             <BarChart title="Time on jobs" rows={months} value={(x) => x.onJobsShare} format={(v) => pct(v)} detail={(x) => `${num(x.paidHours)} paid hours`} />
             <BarChart title="Cleaners who worked" rows={months} value={(x) => x.cleaners} format={(v) => num(v)} />
           </Charts>

@@ -3,7 +3,7 @@
 import { Insights } from './ui.jsx';
 import RecurringBase from './Base.jsx';
 
-const SPANS = { month: [['12', '12 months'], ['24', '2 years'], ['36', '3 years']], week: [['13', '13 weeks'], ['26', '26 weeks'], ['52', '52 weeks']] };
+const SPANS = { month: [['12', '12 months'], ['24', '2 years'], ['36', '3 years'], ['60', '5 years']], week: [['13', '13 weeks'], ['26', '26 weeks'], ['52', '52 weeks']] };
 
 export default function Recurring({ d, rec, setRec }) {
   const by = d.by || rec.by;

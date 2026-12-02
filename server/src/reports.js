@@ -2,8 +2,9 @@
 // the question they answer, for a period compared with the one before it and month by month.
 //
 //   overview   the headline numbers and what stands out
+//   recurring  unique recurring customers over time, joined, left and monthly churn
 //   money      revenue, what was lost to skips and cancellations, recurring revenue, outlook
-//   profit     gross margin and pricing per service set (price review list)
+//   pricing    revenue per labour hour per service set, cleans over their allowed hours
 //   sales      leads, quotes, sales and losses, by lead source and by person
 //   customers  new, cancelled (and why), at risk, recurring book, cohorts, top customers
 //   cleaners   productivity, attendance, scorecards per cleaner, headcount and turnover
@@ -11,9 +12,8 @@
 //
 // Where MaidCentral works a number out, its figure is used (revenue = its Closed/Completed
 // dollars; turnover = its rolling annual %). This module adds the comparisons, trends,
-// combinations (margin from paid hours, at-risk customers, cohort retention) and findings.
-// Costs (wage, payroll taxes, supplies and fees, target margin) are the office's own
-// assumptions, sent with each request; MaidCentral's payroll isn't read.
+// combinations (revenue per paid hour, at-risk customers, cohort retention, churn) and
+// findings. Nothing is estimated from assumed costs: MaidCentral's payroll isn't read.
 import * as R from './mc-reports.js';
 import { scorecards } from './scorecards.js';
 import { localToday } from './geo.js';
@@ -84,25 +84,6 @@ export function periodOf(q, today) {
   if (to < from) (to = today), (includesToday = true);
   if (daysBetween(from, to) > 400) throw new McError('input', 'Choose a period of up to a year.');
   return { from, to, requestedTo, days: daysBetween(from, to) + 1, includesToday };
-}
-
-export const DEFAULT_ASSUMPTIONS = { labour: 24, onCost: 0, variable: 6, targetMargin: 40, targetRate: 50 };
-export function assumptionsOf(q = {}) {
-  const n = (k, min, max) => {
-    const x = Number(q[k]);
-    return q[k] !== undefined && q[k] !== '' && Number.isFinite(x) && x >= min && x <= max ? x : DEFAULT_ASSUMPTIONS[k];
-  };
-  return { labour: n('labour', 0, 500), onCost: n('onCost', 0, 200), variable: n('variable', 0, 90), targetMargin: n('targetMargin', 0, 95), targetRate: n('targetRate', 0, 2000) };
-}
-const labourRate = (A) => A.labour * (1 + A.onCost / 100);
-
-// Gross margin from revenue and paid hours with the office's assumptions.
-export function grossMargin(revenue, paidHours, A) {
-  if (revenue == null || paidHours == null) return null;
-  const labour = paidHours * labourRate(A);
-  const variable = revenue * (A.variable / 100);
-  const profit = revenue - labour - variable;
-  return { revenue: r2(revenue), labour: r2(labour), variable: r2(variable), profit: r2(profit), margin: revenue > 0 ? r1((profit / revenue) * 100) : null };
 }
 
 // ---------- Building blocks (pure, exported for tests) ----------
@@ -267,68 +248,46 @@ export function capacitySummary(days, from, to) {
   };
 }
 
-// A gross margin that falls short of the target: what it would take to reach it.
-export function marginGap(m, paidHours, A) {
-  if (!m || m.margin == null || m.margin >= A.targetMargin) return null;
-  const keep = 1 - A.variable / 100 - A.targetMargin / 100;
-  if (keep <= 0) return null;
-  const revenueNeeded = m.labour / keep;
-  const hoursAllowed = (m.revenue * keep) / labourRate(A);
-  return { revenueNeeded: r2(revenueNeeded - m.revenue), revenueNeededShare: pct(revenueNeeded - m.revenue, m.revenue), fewerHours: r1(paidHours - hoursAllowed) };
-}
-
-// Each service set's profit with the office's costs. Labour per visit is MaidCentral's
-// average labour hours per completed job; paid time beyond the job (driving, waiting) is
-// shared out by the period's paid-hours-to-job-hours factor from Employee Stats.
-export function setEconomics(sets, A, paidFactor = 1) {
-  const keep = Math.max(1 - A.variable / 100 - A.targetMargin / 100, 0.05);
+// Each service set's revenue per labour hour (MaidCentral's Gross Profit by Service Set): its
+// labour per clean is the period's own (Total Labor Hrs ÷ completed cleans; "Closed Jobs" are
+// completed cleans already closed out, so they aren't counted twice). `usualRate`: the
+// business's own revenue per labour hour, for "at your usual rate" prices.
+export function setRates(sets, usualRate = null) {
   return (sets || []).map((s) => {
-    // "Closed Jobs" are completed cleans that have been closed out (a part of "Complete Jobs").
-    // Labour per clean is the period's own: Total Labor Hrs ÷ completed cleans (MaidCentral's
-    // "Avg Labor Hrs/Job" can cover other cleans), so the margin and the suggested price agree.
     const visits = s.complete || 0;
     const perVisit = visits > 0 && s.laborHours > 0 ? s.laborHours / visits : s.avgLaborHours > 0 ? s.avgLaborHours : null;
     const labourHours = s.laborHours > 0 ? s.laborHours : perVisit ? perVisit * visits : 0;
     const revenue = s.revenue || 0;
-    const labour = labourHours * paidFactor * labourRate(A);
-    const variable = revenue * (A.variable / 100);
-    const profit = revenue - labour - variable;
-    const interval = R.intervalOf(s.frequency);
-    const minPrice = perVisit ? (perVisit * paidFactor * labourRate(A)) / keep : null;
-    const suggested = minPrice ? Math.ceil(minPrice / 5) * 5 : null;
+    const atUsual = usualRate && perVisit ? Math.ceil((perVisit * usualRate) / 5) * 5 : null;
     return {
       ...s,
       teams: s.teams || null,
-      recurring: Boolean(interval),
+      recurring: Boolean(R.intervalOf(s.frequency)),
       visits,
       labourHours: r2(labourHours),
       perVisitHours: r2(perVisit),
       overAllowed: perVisit && s.allowedHours > 0 ? r2(perVisit - s.allowedHours) : null,
       perLabourHour: labourHours > 0 ? r2(revenue / labourHours) : null,
-      labour: r2(labour),
-      profit: r2(profit),
-      margin: revenue > 0 && labourHours > 0 ? r1((profit / revenue) * 100) : null,
-      suggested,
-      increase: suggested && s.fee ? r2(suggested - s.fee) : null,
-      monthlyGap: suggested && s.fee && suggested > s.fee ? r2((suggested - s.fee) * R.visitsPerMonth(s.frequency)) : 0,
+      atUsual,
+      belowUsual: atUsual && s.fee ? r2(atUsual - s.fee) : null,
+      monthlyBelow: atUsual && s.fee && atUsual > s.fee ? r2((atUsual - s.fee) * R.visitsPerMonth(s.frequency)) : 0,
     };
   });
 }
 
-const groupEconomics = (rows, keysOf) => {
+const groupRates = (rows, keysOf) => {
   const m = new Map();
   for (const r of rows) for (const k of keysOf(r)) {
     const share = 1 / Math.max(keysOf(r).length, 1);
-    const x = m.get(k) || { key: k, sets: 0, visits: 0, revenue: 0, labourHours: 0, profit: 0 };
+    const x = m.get(k) || { key: k, sets: 0, visits: 0, revenue: 0, labourHours: 0 };
     x.sets += 1;
     x.visits += r.visits * share;
     x.revenue += (r.revenue || 0) * share;
     x.labourHours += r.labourHours * share;
-    x.profit += r.profit * share;
     m.set(k, x);
   }
   return [...m.values()]
-    .map((x) => ({ ...x, visits: r1(x.visits), revenue: r2(x.revenue), labourHours: r1(x.labourHours), profit: r2(x.profit), perLabourHour: x.labourHours ? r2(x.revenue / x.labourHours) : null, margin: x.revenue > 0 && x.labourHours > 0 ? r1((x.profit / x.revenue) * 100) : null }))
+    .map((x) => ({ ...x, visits: r1(x.visits), revenue: r2(x.revenue), labourHours: r1(x.labourHours), perLabourHour: x.labourHours ? r2(x.revenue / x.labourHours) : null, perVisit: x.visits ? r2(x.revenue / x.visits) : null }))
     .sort((a, b) => b.revenue - a.revenue);
 };
 
@@ -405,10 +364,19 @@ export function uniqueSets(sets) {
 }
 
 // Base counts and the change between one count and the next. points: [{ label, date, members }]
+// Churn = customers who left ÷ customers at the count before. Of those who joined, "returning"
+// were customers at an earlier count (back after a break); of those who left, "came back" are
+// customers again at a later count, so churn "not back" leaves out breaks.
 export function baseTrend(points) {
   const out = [];
   let prev = null;
-  for (const p of points) {
+  const keysAt = points.map((p) => new Set(p.members.keys()));
+  const union = (from, to) => {
+    const u = new Set();
+    for (let j = Math.max(from, 0); j <= Math.min(to, keysAt.length - 1); j++) for (const k of keysAt[j]) u.add(k);
+    return u;
+  };
+  for (const [i, p] of points.entries()) {
     const members = [...p.members.values()];
     const weekly = sum(members, (x) => x.weekly);
     const byFrequency = countBy(members, (x) => [x.frequency]).map(({ key, count }) => ({ frequency: key, customers: count }));
@@ -421,9 +389,20 @@ export function baseTrend(points) {
       const up = stayed.filter((k) => change(k) > 1);
       const down = stayed.filter((k) => change(k) < -1);
       const who = (map) => (k) => ({ customer: map.get(k).customer, frequency: map.get(k).frequency, fee: map.get(k).fee, weekly: map.get(k).weekly, teams: map.get(k).teams, source: map.get(k).source });
+      const earlier = union(0, i - 2);
+      const later = union(i + 1, points.length - 1);
+      const returning = new Set(joined.filter((k) => earlier.has(k)));
+      const cameBack = new Set(left.filter((k) => later.has(k)));
       Object.assign(row, {
         joined: joined.length,
+        returning: returning.size,
+        brandNew: joined.length - returning.size,
         left: left.length,
+        cameBack: cameBack.size,
+        notBack: left.length - cameBack.size,
+        start: prev.members.size,
+        churn: prev.members.size ? r1((left.length / prev.members.size) * 100) : null,
+        churnNotBack: prev.members.size ? r1(((left.length - cameBack.size) / prev.members.size) * 100) : null,
         net: joined.length - left.length,
         weeklyJoined: r2(sum(joined, (k) => p.members.get(k).weekly)),
         weeklyLeft: r2(sum(left, (k) => prev.members.get(k).weekly)),
@@ -431,8 +410,8 @@ export function baseTrend(points) {
         upgrades: up.length,
         downgrades: down.length,
         weeklyNet: r2(weekly - sum([...prev.members.values()], (x) => x.weekly)),
-        joinedList: joined.map(who(p.members)).sort((a, b) => b.weekly - a.weekly),
-        leftList: left.map(who(prev.members)).sort((a, b) => b.weekly - a.weekly),
+        joinedList: joined.map((k) => ({ ...who(p.members)(k), returning: returning.has(k) })).sort((a, b) => b.weekly - a.weekly),
+        leftList: left.map((k) => ({ ...who(prev.members)(k), cameBack: cameBack.has(k) })).sort((a, b) => b.weekly - a.weekly),
         changedList: [...up, ...down].map((k) => ({ ...who(p.members)(k), before: prev.members.get(k).weekly, beforeFrequency: prev.members.get(k).frequency, beforeFee: prev.members.get(k).fee, change: r2(change(k)) })).sort((a, b) => a.change - b.change),
       });
     }
@@ -451,7 +430,21 @@ export function baseSummary(trend, { members = null, cancellations = [] } = {}) 
   const last = rows[rows.length - 1];
   const steps = rows.slice(1);
   if (!steps.length) return { first, last, months: rows };
+  const full = steps.filter((r) => !r.partial);
+  const starts = sum(full, (r) => r.start);
+  const lastFull = full[full.length - 1] || null;
+  const beforeFull = full[full.length - 2] || null;
   return {
+    churn: {
+      average: starts ? r1((sum(full, (r) => r.left) / starts) * 100) : null,
+      averageNotBack: starts ? r1((sum(full, (r) => r.notBack) / starts) * 100) : null,
+      last: lastFull && { label: lastFull.label, month: lastFull.month, tick: lastFull.tick, churn: lastFull.churn, churnNotBack: lastFull.churnNotBack, left: lastFull.left, start: lastFull.start, cameBack: lastFull.cameBack },
+      before: beforeFull && { label: beforeFull.label, month: beforeFull.month, churn: beforeFull.churn, churnNotBack: beforeFull.churnNotBack },
+      steps: full.length,
+    },
+    returning: sum(steps, (r) => r.returning),
+    brandNew: sum(steps, (r) => r.brandNew),
+    cameBack: sum(steps, (r) => r.cameBack),
     first: { label: first.label, month: first.month, at: first.at, since: first.since, date: first.date, customers: first.customers, sets: first.sets, weekly: first.weekly, monthly: first.monthly },
     last: { label: last.label, at: last.at, date: last.date, customers: last.customers, sets: last.sets, weekly: last.weekly, monthly: last.monthly },
     change: last.customers - first.customers,
@@ -489,6 +482,11 @@ function baseInsights(b) {
     text: `The recurring customer base ${b.change === 0 ? 'held steady' : grew ? 'grew' : 'shrank'}: ${b.first.customers} unique recurring customers ${b.first.at}, ${b.last.customers} now (${b.change > 0 ? '+' : ''}${b.change}, ${b.changeShare > 0 ? '+' : ''}${b.changeShare}%). Their weekly value went from ${money(b.first.weekly)} to ${money(b.last.weekly)} (${b.weeklyChange >= 0 ? '+' : '−'}${money(b.weeklyChange)} a week, about ${b.weeklyChange >= 0 ? '+' : '−'}${money((b.weeklyChange * 52) / 12)} a month).`,
   });
   if (b.joined || b.left) out.push({ tone: 'info', tab: 'recurring', text: `${b.joined && b.left ? 'You are gaining as well as losing: ' : ''}${b.joined} recurring customers joined and ${b.left} left since ${b.first.since} (about ${b.averageJoined} joined and ${b.averageLeft} left a ${b.unit || 'month'}). New ones brought +${money(b.weeklyJoined)} a week, the ones who left took −${money(b.weeklyLeft)}, and price and frequency changes for those who stayed ${b.weeklyChanged >= 0 ? 'added' : 'took'} ${money(b.weeklyChanged)} a week.` });
+  if (b.churn?.average != null) {
+    const per = b.unit === 'week' ? 'week' : 'month';
+    const l = b.churn.last;
+    out.push({ tone: b.churn.average >= 5 ? 'warn' : 'info', tab: 'recurring', text: `${per === 'week' ? 'Weekly' : 'Monthly'} churn: on average ${b.churn.average}% of recurring customers left each ${per} (${b.churn.averageNotBack}% without coming back since)${l ? `; ${per === 'week' ? `the ${l.label.toLowerCase()}` : l.month} ${l.churn}% (${l.left} of ${l.start})` : ''}.` });
+  }
   if (b.cancelledButStayed?.stillCustomers) out.push({ tone: 'info', tab: 'recurring', text: `${b.cancelledButStayed.stillCustomers} of the ${b.cancelledButStayed.cancellations} recurring cancellations since ${b.first.since} (up to 5 weeks ago) were customers who are still recurring today: they changed their service (frequency, home or price) rather than leaving.` });
   return out;
 }
@@ -528,13 +526,11 @@ export function buildRecurring(d, { by }) {
 
 // ---------- Sections ----------
 
-export function buildOverview(d, { period: P, previous: Q, A, today }) {
+export function buildOverview(d, { period: P, previous: Q, today }) {
   const jobsNow = d.jobs ? jobsSummary(d.jobs.days, P.from, P.to) : null;
   const jobsBefore = d.jobs ? jobsSummary(d.jobs.days, Q.from, Q.to) : null;
   const staffNow = d.staff ? staffSummary(d.staff.cleaners) : null;
   const staffBefore = d.staffPrev ? staffSummary(d.staffPrev.cleaners) : null;
-  const marginNow = jobsNow && staffNow?.clockHours ? grossMargin(jobsNow.revenue, staffNow.clockHours, A) : null;
-  const marginBefore = jobsBefore && staffBefore?.clockHours ? grossMargin(jobsBefore.revenue, staffBefore.clockHours, A) : null;
   const perHour = (j, s) => (j && s?.clockHours ? r2(j.revenue / s.clockHours) : null);
   const cancelNow = d.cancelsNow ? cancellationSummary(d.cancelsNow.list, P.from, P.to, d.cancelsNow.summary) : d.cancels ? cancellationSummary(d.cancels.list, P.from, P.to) : null;
   const cancelBefore = d.cancels ? cancellationSummary(d.cancels.list, Q.from, Q.to) : null;
@@ -547,7 +543,6 @@ export function buildOverview(d, { period: P, previous: Q, A, today }) {
   const out = {
     base: base && { ...base, months: base.months.map(({ joinedList, leftList, changedList, ...r }) => r) },
     jobs: { now: jobsNow, before: jobsBefore },
-    margin: { now: marginNow, before: marginBefore, gap: marginGap(marginNow, staffNow?.clockHours, A) },
     perPaidHour: { now: perHour(jobsNow, staffNow), before: perHour(jobsBefore, staffBefore) },
     staff: { now: staffNow, before: staffBefore },
     sales: { now: d.sales?.company || null, before: d.salesPrev?.company || null },
@@ -557,15 +552,12 @@ export function buildOverview(d, { period: P, previous: Q, A, today }) {
     booked30,
     scores,
   };
-  out.insights = [...baseInsights(base).slice(0, 2), ...overviewInsights(out, { A, cancelNow })];
+  out.insights = [...baseInsights(base).slice(0, 2), ...overviewInsights(out, { cancelNow })];
   return out;
 }
 
-function overviewInsights(o, { A, cancelNow }) {
+function overviewInsights(o, { cancelNow }) {
   const out = [];
-  const m = o.margin.now;
-  if (m?.margin != null && o.margin.gap) out.push({ tone: 'warn', tab: 'profit', text: `Gross margin is ${m.margin}% against your ${A.targetMargin}% target. At the same paid hours, revenue would need to be about ${money(o.margin.gap.revenueNeeded)} higher (${o.margin.gap.revenueNeededShare}%), or the same cleans done in about ${Math.round(o.margin.gap.fewerHours).toLocaleString('en-US')} fewer paid hours. Profit & pricing lists the customers priced below it.` });
-  else if (m?.margin != null) out.push({ tone: 'good', tab: 'profit', text: `Gross margin is ${m.margin}%, at or above your ${A.targetMargin}% target.` });
   const j = o.jobs.now;
   if (j && j.lostShare >= 5) out.push({ tone: j.lostShare >= 10 ? 'bad' : 'warn', tab: 'money', text: `Skipped and cancelled visits cost ${money(j.lost.amount)}: ${j.lostShare}% of what was booked (skips ${money(j.skipped.amount)}, cancellations ${money(j.cancelled.amount)}).` });
   const s = o.sales.now;
@@ -592,7 +584,7 @@ function overviewInsights(o, { A, cancelNow }) {
   return out;
 }
 
-export function buildMoney(d, { period: P, previous: Q, A, blocks, today }) {
+export function buildMoney(d, { period: P, previous: Q, blocks, today }) {
   const days = d.jobs?.days || [];
   const now = jobsSummary(days, P.from, P.to);
   const before = jobsSummary(days, Q.from, Q.to);
@@ -602,8 +594,7 @@ export function buildMoney(d, { period: P, previous: Q, A, blocks, today }) {
     const to = b.to < yesterday ? b.to : yesterday;
     const j = jobsSummary(days, b.from, to);
     const st = staffBy.get(b.from);
-    const m = st?.clockHours ? grossMargin(j.revenue, st.clockHours, A) : null;
-    return { label: b.label, from: b.from, to, partial: b.partial, revenue: j.revenue, booked: j.booked.amount, cleans: j.cleans, avgClean: j.avgClean, skipped: j.skipped.amount, cancelled: j.cancelled.amount, lostShare: j.lostShare, paidHours: st?.clockHours ?? null, perPaidHour: st?.clockHours ? r2(j.revenue / st.clockHours) : null, margin: m?.margin ?? null, profit: m?.profit ?? null, labour: m?.labour ?? null };
+    return { label: b.label, from: b.from, to, partial: b.partial, revenue: j.revenue, booked: j.booked.amount, cleans: j.cleans, avgClean: j.avgClean, skipped: j.skipped.amount, cancelled: j.cancelled.amount, lostShare: j.lostShare, paidHours: st?.clockHours ?? null, perPaidHour: st?.clockHours ? r2(j.revenue / st.clockHours) : null };
   });
   const firstWithData = months.findIndex((m) => m.booked > 0);
   const daily = days.filter((x) => x.date >= P.from && x.date <= P.to).map((x) => ({ date: x.date, revenue: x.done.amount, cleans: x.done.n, skipped: x.skipped.amount, cancelled: x.cancelled.amount, booked: r2(x.done.amount + x.pending.amount + x.cancelled.amount + x.lockout.amount + x.skipped.amount) }));
@@ -631,11 +622,10 @@ export function buildMoney(d, { period: P, previous: Q, A, blocks, today }) {
   };
   const staffNow = d.staff ? staffSummary(d.staff.cleaners) : null;
   const staffBefore = d.staffPrev ? staffSummary(d.staffPrev.cleaners) : null;
-  const marginNow = staffNow?.clockHours ? grossMargin(now.revenue, staffNow.clockHours, A) : null;
   const out = {
     now,
     before,
-    margin: { now: marginNow, before: staffBefore?.clockHours ? grossMargin(before.revenue, staffBefore.clockHours, A) : null, gap: marginGap(marginNow, staffNow?.clockHours, A) },
+    perPaidHour: { now: staffNow?.clockHours ? r2(now.revenue / staffNow.clockHours) : null, before: staffBefore?.clockHours ? r2(before.revenue / staffBefore.clockHours) : null },
     paidHours: { now: staffNow?.clockHours ?? null, before: staffBefore?.clockHours ?? null },
     months: firstWithData > 0 ? months.slice(firstWithData) : months,
     daily,
@@ -645,18 +635,17 @@ export function buildMoney(d, { period: P, previous: Q, A, blocks, today }) {
     ahead: d.future ? nextWeek(d.future.days) : null,
     plan: d.plan ? { days: d.plan.days, next7: capacitySummary(d.plan.days, today, addDays(today, 6)), next30: capacitySummary(d.plan.days, today, addDays(today, 29)) } : null,
   };
-  out.insights = moneyInsights(out, A);
+  out.insights = moneyInsights(out);
   return out;
 }
 
-function moneyInsights(o, A) {
+function moneyInsights(o) {
   const out = [];
   const n = o.now;
   if (n.booked.amount > 0) {
     if (n.skipShare >= 5) out.push({ tone: n.skipShare >= 10 ? 'bad' : 'warn', text: `Skips took ${money(n.skipped.amount)} (${n.skipShare}% of booked revenue, ${plural(n.skipped.n, 'visit')}). Filling skipped spots from the waitlist or charging a late-skip fee would recover part of it.` });
     if (n.cancelShare >= 2) out.push({ tone: 'warn', text: `Cancelled visits took ${money(n.cancelled.amount)} (${n.cancelShare}%).` });
   }
-  if (o.margin.gap) out.push({ tone: 'warn', text: `Margin is ${o.margin.now.margin}% (target ${A.targetMargin}%). About ${money(o.margin.gap.revenueNeeded)} more revenue at the same hours would reach it.` });
   const wk = o.weekdays.filter((w) => w.days >= 2);
   if (wk.length >= 3) {
     const best = [...wk].sort((a, b) => b.averageRevenue - a.averageRevenue)[0];
@@ -670,61 +659,59 @@ function moneyInsights(o, A) {
   return out;
 }
 
-export function buildProfit(d, { period: P, A }) {
-  const staff = d.staff ? staffSummary(d.staff.cleaners) : null;
-  const paidFactor = staff && staff.jobHours > 0 && staff.clockHours > staff.jobHours ? r2(staff.clockHours / staff.jobHours) : 1;
-  const rows = setEconomics(d.sets?.sets || [], A, paidFactor);
-  const withLabour = rows.filter((r) => r.labourHours > 0);
-  const revenue = r2(sum(rows, (r) => r.revenue));
-  const revenueWithLabour = sum(withLabour, (r) => r.revenue);
-  const labourHours = r1(sum(withLabour, (r) => r.labourHours));
-  const profit = sum(withLabour, (r) => r.profit);
+// Pricing: revenue per labour hour for each service set, with no assumed costs. "Your usual
+// rate" is the business's own revenue per labour hour across the service sets in the period;
+// a clean's price "at your usual rate" is its usual hours × that rate, rounded up to $5.
+export function buildPricing(d, { period: P }) {
+  const base = setRates(d.sets?.sets || []);
+  const withLabour = base.filter((r) => r.labourHours > 0);
+  const labourHours = sum(withLabour, (r) => r.labourHours);
+  const usualRate = labourHours ? r2(sum(withLabour, (r) => r.revenue) / labourHours) : null;
+  const rows = setRates(d.sets?.sets || [], usualRate);
   const recurring = rows.filter((r) => r.recurring);
-  const review = recurring.filter((r) => r.perVisitHours && r.complete > 0 && r.increase >= 5).sort((a, b) => b.monthlyGap - a.monthlyGap);
+  // Well below the usual rate: a recurring clean whose revenue per labour hour is under 85% of it.
+  const below = recurring.filter((r) => r.perLabourHour != null && r.complete > 0 && usualRate && r.perLabourHour < usualRate * 0.85 && r.belowUsual >= 5).sort((a, b) => b.monthlyBelow - a.monthlyBelow);
   const stale = recurring.filter((r) => (r.lastRateChangeDays || 0) >= 365).sort((a, b) => b.lastRateChangeDays - a.lastRateChangeDays);
   const slow = rows.filter((r) => r.overAllowed != null && r.complete >= 2 && r.overAllowed > 0.15 * r.allowedHours).sort((a, b) => b.overAllowed - a.overAllowed);
   const fast = rows.filter((r) => r.overAllowed != null && r.complete >= 2 && -r.overAllowed > 0.25 * r.allowedHours);
+  const withRates = rows.filter((r) => r.labourHours > 0);
   const out = {
     period: P,
-    paidFactor,
-    staffKnown: Boolean(staff),
+    usualRate,
     totals: {
       sets: rows.length,
       recurringSets: recurring.length,
       visits: sum(rows, (r) => r.visits),
-      revenue,
-      labourHours,
-      perLabourHour: labourHours ? r2(revenueWithLabour / labourHours) : null,
-      profit: r2(profit),
-      margin: revenueWithLabour > 0 ? r1((profit / revenueWithLabour) * 100) : null,
-      reviewCount: review.length,
-      reviewMonthly: r2(sum(review, (r) => r.monthlyGap)),
+      revenue: r2(sum(rows, (r) => r.revenue)),
+      labourHours: r1(labourHours),
+      perLabourHour: usualRate,
+      belowCount: below.length,
+      belowMonthly: r2(sum(below, (r) => r.monthlyBelow)),
       staleCount: stale.length,
       slowCount: slow.length,
+      fastCount: fast.length,
     },
     book: recurringBook(rows),
-    byFrequency: groupEconomics(withLabour, (r) => [r.frequency || 'Not set']),
-    byZone: groupEconomics(withLabour, (r) => [r.zone || 'No zone']),
-    byTeam: groupEconomics(withLabour, (r) => (teamsOf(r.teams).length ? teamsOf(r.teams) : ['No team'])),
-    bySource: groupEconomics(withLabour, (r) => [r.source || 'Not set']),
-    review: review.slice(0, 200),
+    byFrequency: groupRates(withRates, (r) => [r.frequency || 'Not set']),
+    byZone: groupRates(withRates, (r) => [r.zone || 'No zone']),
+    byTeam: groupRates(withRates, (r) => (teamsOf(r.teams).length ? teamsOf(r.teams) : ['No team'])),
+    bySource: groupRates(withRates, (r) => [r.source || 'Not set']),
+    below: below.slice(0, 200),
     stale: stale.slice(0, 200),
     slow: slow.slice(0, 200),
-    fastCount: fast.length,
-    sets: rows.sort((a, b) => (a.margin ?? 999) - (b.margin ?? 999)),
+    sets: rows.sort((a, b) => (a.perLabourHour ?? 9999) - (b.perLabourHour ?? 9999)),
   };
-  out.insights = profitInsights(out, A);
+  out.insights = pricingInsights(out);
   return out;
 }
 
-function profitInsights(o, A) {
+function pricingInsights(o) {
   const out = [];
   const t = o.totals;
-  if (t.margin != null) out.push({ tone: t.margin < A.targetMargin ? 'warn' : 'good', text: `Across ${t.sets} service sets, cleans brought ${t.perLabourHour ? `$${t.perLabourHour}` : '–'} per labour hour on the job, for an estimated gross margin of ${t.margin}% (target ${A.targetMargin}%).` });
-  if (t.reviewCount) out.push({ tone: 'warn', text: `${plural(t.reviewCount, 'recurring customer is', 'recurring customers are')} priced below your target margin for the time their clean takes. Raising them to the suggested prices would add about ${money(t.reviewMonthly)} a month.` });
-  if (t.staleCount) out.push({ tone: 'info', text: `${plural(t.staleCount, 'recurring customer has', 'recurring customers have')} had the same price for a year or more.` });
+  if (t.perLabourHour) out.push({ tone: 'info', text: `Cleans brought $${t.perLabourHour} for each hour on the job across ${t.sets} service sets (MaidCentral's revenue and labour hours).` });
+  if (t.belowCount) out.push({ tone: 'warn', text: `${plural(t.belowCount, 'recurring customer pays', 'recurring customers pay')} well under that rate for the time their clean takes. Bringing them to your usual rate would add about ${money(t.belowMonthly)} a month (list below).` });
   if (t.slowCount) out.push({ tone: 'warn', text: `${plural(t.slowCount, 'clean takes', 'cleans take')} more than 15% longer than its allowed hours on average. Their allowed hours (or price) may need updating.` });
-  if (o.paidFactor > 1) out.push({ tone: 'info', text: `For every hour on a job, cleaners were paid about ${o.paidFactor} hours (driving, waiting, gaps), so each job's labour cost includes that share.` });
+  if (t.staleCount) out.push({ tone: 'info', text: `${plural(t.staleCount, 'recurring customer has', 'recurring customers have')} had the same price for a year or more.` });
   return out;
 }
 
@@ -1017,7 +1004,7 @@ function qualityInsights(o) {
 
 // ---------- Loading a section ----------
 
-export const SECTIONS = ['overview', 'recurring', 'money', 'profit', 'sales', 'customers', 'cleaners', 'quality'];
+export const SECTIONS = ['overview', 'recurring', 'money', 'pricing', 'sales', 'customers', 'cleaners', 'quality'];
 
 // One report that couldn't be read doesn't stop the others: it's listed in `problems`.
 async function attempt(problems, label, p) {
@@ -1036,10 +1023,9 @@ export async function reportSection(mc, section, q = {}) {
   const yesterday = addDays(today, -1);
   const P = periodOf(q, today);
   const Q = previousPeriod(P.from, P.to);
-  const A = assumptionsOf(q);
   const months = Number(q.months) === 12 ? 12 : 6;
   const blocks = monthBlocks(today, months);
-  const ctx = { today, period: P, previous: Q, A, blocks, months };
+  const ctx = { today, period: P, previous: Q, blocks, months };
   const problems = [];
   const t = (label, p) => attempt(problems, label, p);
   const trendFrom = blocks[0].from;
@@ -1059,8 +1045,11 @@ export async function reportSection(mc, section, q = {}) {
     const weeks = [];
     for (let w = addDays(points[0].weekStart, -28); w <= yesterday; w = addDays(w, 7)) weeks.push({ from: w, to: addDays(w, 6) < yesterday ? addDays(w, 6) : yesterday });
     const windows = await Promise.all(weeks.map((w) => t(`Gross Profit by Service Set (week of ${w.from})`, R.serviceSets(mc, w.from, w.to))));
+    // This week so far: the same 5 weeks as the month view (one read), not whole weeks.
+    const nowWindow = points[points.length - 1]?.partial ? await t('Gross Profit by Service Set (last 5 weeks)', R.serviceSets(mc, addDays(yesterday, -(BASE_WINDOW - 1)), yesterday)) : null;
     return points
       .map((p) => {
+        if (p.partial) return nowWindow ? { ...p, members: recurringMembers(nowWindow.sets) } : null;
         const inside = weeks.map((w, i) => (w.from >= addDays(p.date, -(BASE_WINDOW - 1)) && w.from <= p.date ? windows[i] : undefined)).filter((x) => x !== undefined);
         return inside.every(Boolean) ? { ...p, members: recurringMembers(uniqueSets(inside.flatMap((x) => x.sets))) } : null;
       })
@@ -1069,7 +1058,7 @@ export async function reportSection(mc, section, q = {}) {
   let body;
   if (section === 'recurring') {
     const by = q.by === 'week' ? 'week' : 'month';
-    const span = by === 'week' ? ([13, 26, 52].includes(Number(q.span)) ? Number(q.span) : 26) : ([12, 24, 36].includes(Number(q.span)) ? Number(q.span) : 12);
+    const span = by === 'week' ? ([13, 26, 52].includes(Number(q.span)) ? Number(q.span) : 26) : ([12, 24, 36, 60].includes(Number(q.span)) ? Number(q.span) : 12);
     const pointsP = by === 'week'
       ? weekPointsLoaded(span)
       : (async () => {
@@ -1108,12 +1097,9 @@ export async function reportSection(mc, section, q = {}) {
       t('Revenue Production Planning', R.planning(mc, today, addDays(today, 29))),
     ]);
     body = buildMoney({ jobs, staff, staffPrev, staffMonths: sm, byWeek, past, future, plan }, ctx);
-  } else if (section === 'profit') {
-    const [sets, staff] = await Promise.all([
-      t('Gross Profit by Service Set', R.serviceSets(mc, P.from, P.to)),
-      t('Employee Stats', R.cleanerStats(mc, P.from, P.to)),
-    ]);
-    body = buildProfit({ sets, staff }, ctx);
+  } else if (section === 'pricing') {
+    const sets = await t('Gross Profit by Service Set', R.serviceSets(mc, P.from, P.to));
+    body = buildPricing({ sets }, ctx);
   } else if (section === 'sales') {
     const [sales, salesPrev, monthly] = await Promise.all([
       t('Sales KPI', R.sales(mc, P.from, P.to)),
@@ -1150,7 +1136,7 @@ export async function reportSection(mc, section, q = {}) {
     ]);
     body = buildQuality({ scores, consistency: cons, jobs, staff }, ctx);
   }
-  return { section, today, period: P, previous: Q, assumptions: A, months, ...body, problems, checked: [...R.lastChecks(mc).values()].sort((a, b) => a.name.localeCompare(b.name)) };
+  return { section, today, period: P, previous: Q, months, ...body, problems, checked: [...R.lastChecks(mc).values()].sort((a, b) => a.name.localeCompare(b.name)) };
 }
 
 export const reportsStatus = (mc) => R.readingNow(mc);
