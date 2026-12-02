@@ -1,20 +1,21 @@
 // One-off, temporary: reads MaidCentral's own reports once after start-up and writes only
-// their STRUCTURE to the server log, so the Reports page can be built on MaidCentral's own
-// figures. Logged: each report's columns, the kind of value in each column (money, number,
-// percent, date, text), row counts, section titles, the data URLs its page loads, and the
-// numbers in total rows (company totals, no names). Never logged: names, addresses, phones,
-// emails or any other text from a row.
+// their STRUCTURE to the server log, so the Reports pages read them correctly. Logged: each
+// report's column paths (merged header cells resolved), the layout of a few rows as value
+// kinds (money, number, date, text), row labels of small summary tables (statuses, reasons,
+// teams), the values of category columns (frequency, zone, team, lead source, reason) with
+// counts, and column sums (company totals). Never logged: names, addresses, phones, emails,
+// notes or any other text from a person's row.
 //
 // Reads only (GET, through the same read-only guard as every other call), one report every
-// 2 seconds, once per start, and only until PROBE_UNTIL. Removed once the Reports page uses
-// these reports.
-import { root, textOf } from './extract.js';
+// 2 seconds, once per start, and only until PROBE_UNTIL. Removed once the Reports pages are
+// checked against these reports.
+import { htmlRoot, grid, toNumber } from './mc-tables.js';
 import { localToday } from './geo.js';
 
 const PROBE_UNTIL = '2026-12-09';
 
 const clean = (s) => String(s ?? '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
-const short = (s, n = 48) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const short = (s, n = 40) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 export function kindOf(v) {
   const s = clean(v);
@@ -29,132 +30,158 @@ export function kindOf(v) {
   return 'text';
 }
 
-// The kinds seen in a column, most common first: "money" or "text|empty".
-function columnKind(values) {
-  const n = new Map();
-  for (const v of values) n.set(kindOf(v), (n.get(kindOf(v)) || 0) + 1);
-  return [...n.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k).join('|') || 'none';
+// Columns whose text may be a person or a place: never logged, even in small tables.
+const PERSONAL = /customer|name|home|address|employee|tech|sent to|comment|note|first|last|phone|email|booked by|sold by|created by|user|desc|bio|photo/i;
+// Category columns: their values are business categories, logged with counts.
+const CATEGORY = /(^|› )(scope|scope group|source|lead source|customer source|zone|current frequency|previous frequency|frequency|default team\(s\)|team|reason|service set|branch|response|day|week)$/i;
+
+function tableReport(g) {
+  const kinds = (line) => line.map((t) => kindOf(t)).join(',');
+  const small = g.rows.length <= 20;
+  const labels = small
+    ? g.rows.map((l) => l.slice(0, 3).map((t, j) => (j < 2 && !PERSONAL.test(g.columns[j] || '') && kindOf(t) === 'text' ? short(clean(t)) : kindOf(t))).join(' | '))
+    : undefined;
+  const cats = {};
+  g.columns.forEach((c, j) => {
+    if (!CATEGORY.test(c) || PERSONAL.test(c)) return;
+    const n = new Map();
+    for (const l of g.rows) {
+      const v = short(clean(l[j]), 50);
+      n.set(v, (n.get(v) || 0) + 1);
+    }
+    if (n.size) cats[c] = [...n.entries()].sort((a, b) => b[1] - a[1]).slice(0, 30).map(([v, k]) => `${v || '(blank)'}=${k}`);
+  });
+  const sums = {};
+  g.columns.forEach((c, j) => {
+    const vals = g.rows.map((l) => l[j]).filter((t) => ['money', 'number', 'duration'].includes(kindOf(t)));
+    if (vals.length >= Math.max(1, g.rows.length / 2) && !/date|month|id$|zip/i.test(c)) sums[c || `#${j + 1}`] = Math.round(vals.reduce((s, t) => s + (toNumber(t) || 0), 0) * 100) / 100;
+  });
+  const sample = [...g.rows.slice(0, 2), ...(g.rows.length > 4 ? g.rows.slice(-2) : [])].map(kinds);
+  const totals = g.totals.slice(0, 3).map((l) => l.map((t) => (['money', 'number', 'percent', 'duration'].includes(kindOf(t)) ? t : kindOf(t) === 'empty' ? '' : '·')));
+  return { id: g.id || undefined, headRows: g.headRows, rows: g.rows.length, columns: g.columns, sample, labels, totals, cats, sums };
 }
 
-const numbers = (cells) => cells.map((c) => clean(c)).map((s) => (['money', 'percent', 'number', 'duration'].includes(kindOf(s)) ? s : kindOf(s) === 'empty' ? '' : '·'));
-
-// HTML report page -> structure only.
-export function htmlShape(html) {
-  const r = root(html);
-  const out = {};
-  const titles = r.querySelectorAll('h1, h2, h3, h4, h5, .panel-title, .card-title, .widget-title, .box-title, legend')
-    .map(textOf).filter((t) => t && t.length < 60 && kindOf(t) === 'text');
-  out.titles = [...new Set(titles)].slice(0, 30).map((t) => short(t));
-  out.tables = r.querySelectorAll('table').filter((t) => !t.parentNode?.closest?.('table')).slice(0, 12).map((t) => {
-    const headRows = t.querySelectorAll('thead tr');
-    const headers = (headRows.length ? headRows[headRows.length - 1] : t.querySelector('tr'))?.querySelectorAll('th, td').map((c) => short(textOf(c), 40)) || [];
-    const groups = headRows.length > 1 ? headRows[0].querySelectorAll('th, td').map((c) => `${short(textOf(c), 30)}×${c.getAttribute('colspan') || 1}`) : undefined;
-    let rows = t.querySelectorAll('tbody tr');
-    if (!rows.length) rows = t.querySelectorAll('tr').slice(headRows.length ? 0 : 1).filter((tr) => !tr.closest('thead'));
-    const cells = rows.map((tr) => tr.querySelectorAll('td, th').map(textOf));
-    const totalRows = cells.filter((c) => /^(grand )?totals?:?$|^sum$|^all$/i.test(clean(c[0])));
-    const foot = t.querySelectorAll('tfoot tr').map((tr) => tr.querySelectorAll('td, th').map(textOf));
-    const width = Math.max(headers.length, ...cells.map((c) => c.length), 0);
-    const kinds = Array.from({ length: width }, (_, i) => columnKind(cells.filter((c) => !totalRows.includes(c)).map((c) => c[i])));
-    return {
-      id: t.getAttribute('id') || undefined,
-      rows: cells.length,
-      groups,
-      columns: Array.from({ length: width }, (_, i) => `${headers[i] || `#${i + 1}`}: ${kinds[i]}`),
-      totals: [...totalRows, ...foot].slice(0, 3).map(numbers),
-    };
-  });
-  // Values shown as label: number tiles (dashboards), labels kept only when they read as labels.
-  const tiles = [];
-  for (const el of r.querySelectorAll('.stat, .tile, .info-box, .small-box, .kpi, .widget, .panel-body, .card-body, .number, .count, .value').slice(0, 200)) {
-    const t = clean(el.text);
-    const m = t.match(/^([A-Za-z][A-Za-z %#&/().'-]{2,40}?)\s*:?\s*(\(?-?\$?\s?[\d,]+(?:\.\d+)?%?\)?)$/) || t.match(/^(\(?-?\$?\s?[\d,]+(?:\.\d+)?%?\)?)\s+([A-Za-z][A-Za-z %#&/().'-]{2,40})$/);
-    if (m) tiles.push(/^[A-Za-z]/.test(m[1]) ? `${m[1].trim()} = ${kindOf(m[2])}` : `${m[2].trim()} = ${kindOf(m[1])}`);
-  }
-  out.tiles = [...new Set(tiles)].slice(0, 40);
-  out.forms = r.querySelectorAll('form').slice(0, 4).map((f) => ({
+function pageReport(html) {
+  const r = htmlRoot(html);
+  const tables = r.querySelectorAll('table').filter((t) => !t.parentNode?.closest?.('table')).slice(0, 10).map(grid);
+  const forms = r.querySelectorAll('form').slice(0, 4).map((f) => ({
     action: f.getAttribute('action'),
     method: (f.getAttribute('method') || 'get').toLowerCase(),
-    fields: [...new Set(f.querySelectorAll('input, select, textarea').map((i) => i.getAttribute('name')).filter(Boolean))].slice(0, 30),
-    dates: f.querySelectorAll('input').filter((i) => /date|start|end|from|to/i.test(i.getAttribute('name') || '') && kindOf(i.getAttribute('value')) === 'date').map((i) => `${i.getAttribute('name')}=${i.getAttribute('value')}`),
+    inputs: [...new Set(f.querySelectorAll('input, select').map((i) => {
+      const name = i.getAttribute('name');
+      if (!name) return null;
+      const v = i.getAttribute('value');
+      const type = i.tagName === 'SELECT' ? `select(${i.querySelectorAll('option').length})` : i.getAttribute('type') || 'text';
+      return `${name}:${type}${v && ['date', 'number', 'yes/no'].includes(kindOf(v)) ? `=${v}` : ''}`;
+    }).filter(Boolean))].slice(0, 30),
   }));
-  // Data the page loads by script: URLs into MaidCentral and names of embedded data.
-  const scripts = r.querySelectorAll('script').map((s) => s.text || s.innerHTML || '').join('\n');
-  out.loads = [...new Set([...scripts.matchAll(/["'](\/(?:Report|Api|Home|Job|Customer|Employee|Dashboard|Kiosk)\/[A-Za-z0-9_/]+)["'?]/g)].map((m) => m[1]))].slice(0, 30);
-  out.embedded = [...new Set([...scripts.matchAll(/(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:\[|\{|JSON\.parse)/g)].map((m) => m[1]))].slice(0, 20);
-  out.charts = [...new Set([...scripts.matchAll(/(?:categories|labels|seriesName|name)\s*:\s*\[?\s*["']([^"']{2,40})["']/g)].map((m) => m[1]).filter((t) => kindOf(t) === 'text'))].slice(0, 20);
+  const links = [...new Set(r.querySelectorAll('a').map((a) => a.getAttribute('href') || '').filter((h) => /\/Report\/[A-Za-z]+\?/.test(h)))].slice(0, 10);
+  return { tables, forms, links };
+}
+
+function jsonReport(j) {
+  const out = {};
+  const keyOf = (x, key) => String(x?.[key] ?? '(none)');
+  const count = (list, key) => {
+    const n = new Map();
+    for (const x of list || []) n.set(keyOf(x, key), (n.get(keyOf(x, key)) || 0) + 1);
+    return [...n.entries()].sort((a, b) => b[1] - a[1]).slice(0, 30).map(([v, k]) => `${short(v, 40)}=${k}`);
+  };
+  const sumBy = (list, key, field) => {
+    const n = new Map();
+    for (const x of list || []) n.set(keyOf(x, key), Math.round(((n.get(keyOf(x, key)) || 0) + (Number(x?.[field]) || 0)) * 100) / 100);
+    return Object.fromEntries(n);
+  };
+  if (j.SalesKpiItems) {
+    const items = j.SalesKpiItems;
+    out.items = items.length;
+    out.status = count(items, 'QuoteStatusName');
+    out.statusId = count(items, 'QuoteStatusId');
+    out.source = count(items, 'CustomerSourceName');
+    out.group = count(items, 'ServiceSetTypeGroupName');
+    out.setType = count(items, 'ServiceSetTypeId');
+    out.weeklyByStatus = sumBy(items, 'QuoteStatusName', 'WeeklyRevenue');
+    out.billByStatus = sumBy(items, 'QuoteStatusName', 'BillRate');
+    out.soldBy = items.filter((x) => x.SoldByUserId).length;
+    out.withCustomerInfo = items.filter((x) => x.CustomerInformationId).length;
+    out.withQuote = items.filter((x) => x.CustomerQuoteId).length;
+    out.withServiceType = items.filter((x) => x.ServiceTypeId).length;
+    const dates = items.map((x) => String(x.LocalDate || '')).sort();
+    out.dates = [dates[0], dates[dates.length - 1]];
+    out.signs = count(items.map((x) => ({ k: `${x.QuoteStatusName}:${x.WeeklyRevenue > 0 ? 'w+' : x.WeeklyRevenue < 0 ? 'w-' : 'w0'}:${x.BillRate > 0 ? 'b+' : 'b0'}` })), 'k');
+  }
+  if (j.CompanyMetrics) out.company = j.CompanyMetrics.map(({ ServiceCompanyName, ...m }) => m);
+  if (j.ServiceCompanies) out.goals = j.ServiceCompanies.map((c) => ({ RecurringSalesGoal: c.RecurringSalesGoal, RecurringSalesRevenueGoal: c.RecurringSalesRevenueGoal }));
+  if (j.Employees) {
+    out.employees = j.Employees.length;
+    const keys = ['Leads', 'Quotes', 'Sales', 'Revenue', 'SalesRecurring', 'SalesOneTime', 'SalesTotal', 'LossRecurring', 'LossOneTime', 'LossTotal', 'WeeklyRevenue', 'WeeklyRevenueVal', 'LossRecurringRevenue', 'LossOneTimeRevenue'];
+    out.employeeSums = Object.fromEntries(keys.map((k) => [k, Math.round(j.Employees.reduce((s, e) => s + (Number(e[k]) || 0), 0) * 100) / 100]));
+    out.visible = j.Employees.filter((e) => e.IsVisible).length;
+  }
   return out;
 }
 
-// JSON -> key names and value kinds (first item of each list), three levels deep.
-export function jsonShape(v, depth = 0) {
-  if (Array.isArray(v)) return v.length ? [`${v.length} items`, jsonShape(v[0], depth + 1)] : ['0 items'];
-  if (v && typeof v === 'object') {
-    if (depth > 3) return '{…}';
-    return Object.fromEntries(Object.entries(v).slice(0, 60).map(([k, x]) => [k, jsonShape(x, depth + 1)]));
-  }
-  if (typeof v === 'string') return v.startsWith('/Date(') ? 'date' : kindOf(v) === 'text' ? 'text' : kindOf(v);
-  return v === null ? 'null' : typeof v;
-}
-
 function targets(today) {
-  const [y, m] = today.split('-').map(Number);
-  const prev = new Date(Date.UTC(y, m - 2, 1));
-  const last = new Date(Date.UTC(y, m - 1, 0));
-  const us = (d) => `${d.getUTCMonth() + 1}/${d.getUTCDate()}/${d.getUTCFullYear()}`;
-  const from = us(prev);
-  const to = us(last);
-  const range = { StartDate: from, EndDate: to };
+  const [y, m, d] = today.split('-').map(Number);
+  const us = (yy, mm, dd) => {
+    const x = new Date(Date.UTC(yy, mm - 1, dd));
+    return `${x.getUTCMonth() + 1}/${x.getUTCDate()}/${x.getUTCFullYear()}`;
+  };
+  const prevFrom = us(y, m - 1, 1);
+  const prevTo = us(y, m, 0);
+  const sinceJul = us(2026, 7, 1);
+  const now = us(y, m, d);
+  const ahead = us(y, m, d + 30);
   return [
-    ['/Report/RevenuePast', {}, true],
-    ['/Report/RevenueFuture', {}, true],
-    ['/Report/SalesKpiJson', range, true],
-    ['/Report/SalesKpi', range],
-    ['/Report/SalesKpi2', {}],
-    ['/Report/SalesKpiEmployeeList', range, true],
-    ['/Report/GrossProfitByServiceSet', { Start: from, End: to }],
-    ['/Report/CancelledService', range],
-    ['/Report/CustomerRetention', {}],
+    ['/Report/RevenuePast', {}],
+    ['/Report/RevenueFuture', {}],
+    ['/Report/SalesKpiJson', { StartDate: prevFrom, EndDate: prevTo }, true],
+    ['/Report/SalesKpiJson', { StartDate: sinceJul, EndDate: now }, true],
+    ['/Report/GrossProfitByServiceSet', { Start: prevFrom, End: prevTo }],
+    ['/Report/CancelledService', { StartDate: sinceJul, EndDate: now }],
+    ['/Report/CustomerRetention', { LastJobStartDate: sinceJul, LastJobEndDate: now }],
     ['/Report/EmployeeTurnover', {}],
-    ['/Report/EmployeeTurnoverAnnual', {}],
-    ['/Report/EmployeeStats', { Start: from, End: to }],
+    ['/Report/EmployeeTurnoverAnnual', { StartDate: us(y - 1, m, d), EndDate: now }],
+    ['/Report/EmployeeStats', { Start: prevFrom, End: prevTo, IncludeTerminatedEmployees: 'true', IncludeProductivity: 'true' }],
     ['/Report/EmployeeProductivity', {}],
-    ['/Report/JobCountStatusByDate', range],
+    ['/Report/JobCountStatusByDate', { StartDate: sinceJul, EndDate: now }],
     ['/Report/RevenueByWeek', {}],
-    ['/Report/RevenueProductionPlanning', {}],
-    ['/Report/CustomerIncome', {}],
-    ['/Report/Consistency', range],
-    ['/Report/ScorecardResults', {}],
+    ['/Report/RevenueProductionPlanning', { StartDate: now, EndDate: ahead }],
+    ['/Report/CustomerIncome', { StartDate: sinceJul, EndDate: prevTo }],
+    ['/Report/Consistency', { StartDate: prevFrom, EndDate: prevTo }],
+    ['/Report/ScorecardResults', { Start: prevFrom, End: prevTo }],
     ['/Report/CustomerStats', {}],
-    ['/Report/FirstTimeInJobs', {}],
-    ['/Report/SpotlightDashboard', {}],
-    ['/Report/Kiosk', {}],
+    ['/Report/FirstTimeInJobs', { StartDate: prevFrom, EndDate: prevTo }],
   ];
 }
 
 async function probeOne(mc, [pathname, query, xhr], log) {
   const url = new URL(pathname, mc.origin);
   for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
+  const t0 = Date.now();
   const res = await mc.request('GET', url.href, { headers: xhr ? { 'x-requested-with': 'XMLHttpRequest', accept: 'application/json, text/html' } : {} });
   const landed = new URL(res.url).pathname;
-  const head = { report: pathname, status: res.status, type: res.contentType.split(';')[0], kb: Math.round(res.text.length / 1024), landed: landed === pathname ? undefined : landed };
+  const head = { report: pathname, q: Object.keys(query).join(',') || undefined, status: res.status, type: res.contentType.split(';')[0], kb: Math.round(res.text.length / 1024), ms: Date.now() - t0, landed: landed === pathname ? undefined : landed };
   if (landed.toLowerCase().startsWith('/account/login')) {
     log(head, 'signed out');
     return false;
   }
   if (res.status >= 400) return log(head);
   if (res.contentType.includes('json') || /^\s*[[{]/.test(res.text)) {
-    let shape;
     try {
-      shape = jsonShape(JSON.parse(res.text));
-    } catch {
-      shape = 'not JSON';
+      return log({ ...head, json: jsonReport(JSON.parse(res.text)) });
+    } catch (e) {
+      return log({ ...head, json: `unreadable: ${e.message}` });
     }
-    return log({ ...head, json: shape });
   }
-  const s = htmlShape(res.text);
-  log({ ...head, titles: s.titles, tiles: s.tiles, forms: s.forms, loads: s.loads, embedded: s.embedded, charts: s.charts, tables: s.tables.length });
-  s.tables.forEach((t, i) => log({ report: pathname, table: i + 1, ...t }));
+  const p = pageReport(res.text);
+  log({ ...head, tables: p.tables.length, forms: p.forms, links: p.links });
+  p.tables.forEach((g, i) => {
+    const { cats, sums, ...rest } = tableReport(g);
+    log({ report: pathname, table: i + 1, ...rest });
+    if (Object.keys(cats).length) log({ report: pathname, table: i + 1, cats });
+    if (Object.keys(sums).length) log({ report: pathname, table: i + 1, sums });
+  });
   return true;
 }
 
@@ -163,7 +190,7 @@ export function scheduleReportProbe({ hubUser, delayMs = 90_000, gapMs = 2_000 }
   const log = (o, note) => console.log(`report-probe ${JSON.stringify(o)}${note ? ` (${note})` : ''}`);
   const t = setTimeout(async () => {
     if (!hubUser.signedIn()) return console.log(`report-probe: skipped, the Hub user is ${hubUser.status().state}`);
-    console.log('report-probe: start (structure only: columns, value kinds, row counts, totals)');
+    console.log('report-probe: start v2 (structure only: column paths, row layout, category counts, totals)');
     for (const target of targets(localToday())) {
       try {
         const ok = await hubUser.use((mc) => probeOne(mc, target, log));
