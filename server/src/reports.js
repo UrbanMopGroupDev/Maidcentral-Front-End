@@ -361,10 +361,17 @@ export function recurringMembers(sets) {
   return m;
 }
 
-// The dates the base is counted on: each month end of the trend, and yesterday for this month.
+// The dates the base is counted on: the end of the month before the trend starts (so the
+// first month's joins and leaves show), each month end, and yesterday for this month.
 export function basePoints(blocks, today) {
   const yesterday = addDays(today, -1);
   const out = [];
+  if (blocks.length) {
+    const start = addDays(blocks[0].from, -1);
+    const d = new Date(`${start}T00:00:00Z`);
+    const month = `${d.toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' })} ${d.getUTCFullYear()}`;
+    out.push({ label: `End of ${month}`, month, date: start, partial: false });
+  }
   for (const b of blocks) {
     const date = b.partial ? yesterday : b.to;
     if (out.length && date <= out[out.length - 1].date) continue;
@@ -438,8 +445,10 @@ export function baseSummary(trend, { members = null, cancellations = [] } = {}) 
     averageLeft: r1(sum(steps, (r) => r.left) / steps.length),
     // Cancellations since the first count whose customer is still a recurring customer now
     // (they changed service rather than leaving).
+    // Only cancellations at least 5 weeks before the last count, so a customer counted now had
+    // a visit after cancelling (not just before it).
     cancelledButStayed: members && cancellations.length ? (() => {
-      const since = cancellations.filter((x) => x.cancelledOn > first.date && x.cancelledOn <= last.date && R.intervalOf(x.frequency));
+      const since = cancellations.filter((x) => x.cancelledOn > first.date && x.cancelledOn <= addDays(last.date, -BASE_WINDOW) && R.intervalOf(x.frequency));
       return { cancellations: since.length, stillCustomers: since.filter((x) => members.has(R.personKey(x.customer))).length };
     })() : null,
     months: rows,
@@ -453,10 +462,10 @@ function baseInsights(b) {
   out.push({
     tone: b.change > 0 ? 'good' : b.change < 0 ? 'bad' : 'info',
     tab: 'customers',
-    text: `The recurring customer base ${b.change === 0 ? 'held steady' : grew ? 'grew' : 'shrank'}: ${b.first.customers} recurring customers at the ${b.first.label.toLowerCase()}, ${b.last.customers} now (${b.change > 0 ? '+' : ''}${b.change}, ${b.changeShare > 0 ? '+' : ''}${b.changeShare}%). Their weekly value went from ${money(b.first.weekly)} to ${money(b.last.weekly)} (${b.weeklyChange >= 0 ? '+' : '−'}${money(b.weeklyChange)} a week).`,
+    text: `The recurring customer base ${b.change === 0 ? 'held steady' : grew ? 'grew' : 'shrank'}: ${b.first.customers} recurring customers at the end of ${b.first.month}, ${b.last.customers} now (${b.change > 0 ? '+' : ''}${b.change}, ${b.changeShare > 0 ? '+' : ''}${b.changeShare}%). Their weekly value went from ${money(b.first.weekly)} to ${money(b.last.weekly)} (${b.weeklyChange >= 0 ? '+' : '−'}${money(b.weeklyChange)} a week, about ${b.weeklyChange >= 0 ? '+' : '−'}${money((b.weeklyChange * 52) / 12)} a month).`,
   });
-  out.push({ tone: 'info', tab: 'customers', text: `You are gaining as well as losing: ${b.joined} recurring customers joined and ${b.left} left since then (about ${b.averageJoined} joined and ${b.averageLeft} left a month). New ones brought +${money(b.weeklyJoined)} a week, the ones who left took −${money(b.weeklyLeft)}, and price and frequency changes for those who stayed ${b.weeklyChanged >= 0 ? 'added' : 'took'} ${money(b.weeklyChanged)} a week.` });
-  if (b.cancelledButStayed?.stillCustomers) out.push({ tone: 'info', tab: 'customers', text: `${b.cancelledButStayed.stillCustomers} of the ${b.cancelledButStayed.cancellations} recurring cancellations since then were customers who are still recurring today: they changed their service (frequency, home or price) rather than leaving.` });
+  out.push({ tone: 'info', tab: 'customers', text: `You are gaining as well as losing: ${b.joined} recurring customers joined and ${b.left} left since the end of ${b.first.month} (about ${b.averageJoined} joined and ${b.averageLeft} left a month). New ones brought +${money(b.weeklyJoined)} a week, the ones who left took −${money(b.weeklyLeft)}, and price and frequency changes for those who stayed ${b.weeklyChanged >= 0 ? 'added' : 'took'} ${money(b.weeklyChanged)} a week.` });
+  if (b.cancelledButStayed?.stillCustomers) out.push({ tone: 'info', tab: 'customers', text: `${b.cancelledButStayed.stillCustomers} of the ${b.cancelledButStayed.cancellations} recurring cancellations since the end of ${b.first.month} (up to 5 weeks ago) were customers who are still recurring today: they changed their service (frequency, home or price) rather than leaving.` });
   return out;
 }
 

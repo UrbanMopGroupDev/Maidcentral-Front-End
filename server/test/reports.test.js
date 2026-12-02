@@ -241,12 +241,14 @@ test('the recurring base at each month end: who joined, who left, and changes fo
   const a = trend[1];
   assert.deepEqual([a.customers, a.joined, a.left, a.net, a.weeklyJoined, a.weeklyLeft, a.weeklyChanged, a.downgrades], [4, 2, 1, 1, 260, 70, -40, 1]);
   assert.deepEqual(a.changedList.map((x) => [x.customer, x.beforeFrequency, x.frequency, x.change]), [['Ada Example', 'Every Two Weeks', 'Every Four Weeks', -40]]);
-  const b = baseSummary(trend, { members: aug, cancellations: [{ customer: 'Example, Ada', cancelledOn: '2026-08-10', frequency: 'Every Two Weeks' }, { customer: 'Example, Bo', cancelledOn: '2026-08-12', frequency: 'Every Four Weeks' }] });
+  const later = recurringMembers([set('Ada Example', 'Every Four Weeks', 240), set('Cy Example', 'Every Two Weeks', 180), set('Di Example', 'Every Two Weeks', 220), set('Flo Example', 'Every Week', 150)]);
+  trend.push(...baseTrend([{ label: 'End of Aug 2026', date: '2026-08-31', members: aug }, { label: 'End of Sep 2026', date: '2026-09-30', members: later }]).slice(1));
+  const b = baseSummary(trend, { members: later, cancellations: [{ customer: 'Example, Ada', cancelledOn: '2026-08-10', frequency: 'Every Two Weeks' }, { customer: 'Example, Bo', cancelledOn: '2026-08-12', frequency: 'Every Four Weeks' }, { customer: 'Example, Di', cancelledOn: '2026-09-20', frequency: 'Every Two Weeks' }] });
   assert.deepEqual([b.first.customers, b.last.customers, b.change, b.changeShare, b.joined, b.left, b.weeklyChange], [3, 4, 1, 33.3, 2, 1, 150]);
-  assert.deepEqual(b.cancelledButStayed, { cancellations: 2, stillCustomers: 1 }, 'Ada cancelled a service but is still a recurring customer');
+  assert.deepEqual(b.cancelledButStayed, { cancellations: 2, stillCustomers: 1 }, 'Ada cancelled a service but is still a recurring customer; Di cancelled too recently to tell');
 });
 
 test('month ends counted on, and this month up to yesterday', () => {
-  assert.deepEqual(basePoints(monthBlocks('2026-12-02', 3), '2026-12-02').map((p) => [p.label, p.date]), [['End of Oct 2026', '2026-10-31'], ['End of Nov 2026', '2026-11-30'], ['Now (Dec 1)', '2026-12-01']]);
-  assert.deepEqual(basePoints(monthBlocks('2026-12-01', 2), '2026-12-01').map((p) => p.date), ['2026-11-30'], 'on the 1st, "now" is the month end already counted');
+  assert.deepEqual(basePoints(monthBlocks('2026-12-02', 3), '2026-12-02').map((p) => [p.label, p.date]), [['End of Sep 2026', '2026-09-30'], ['End of Oct 2026', '2026-10-31'], ['End of Nov 2026', '2026-11-30'], ['Now (Dec 1)', '2026-12-01']], 'starting from the month end before the first month');
+  assert.deepEqual(basePoints(monthBlocks('2026-12-01', 2), '2026-12-01').map((p) => p.date), ['2026-10-31', '2026-11-30'], 'on the 1st, "now" is the month end already counted');
 });

@@ -25,10 +25,10 @@ export default function RecurringBase({ b }) {
         Is the recurring customer base growing?
       </SectionTitle>
       <Kpis>
-        <Kpi label="Recurring customers now" value={num(b.last.customers)} now={b.last.customers} before={b.first.customers} vs={`end of ${since}`} tone={b.change < 0 ? 'bad' : b.change > 0 ? 'ok' : ''} hint={b.change != null ? `${b.change > 0 ? '+' : ''}${b.change} since ${since}` : null} />
+        <Kpi label="Recurring customers now" value={num(b.last.customers)} now={b.last.customers} before={b.first.customers} vs={`end of ${since}`} tone={b.change < 0 ? 'bad' : b.change > 0 ? 'ok' : ''} hint={b.change != null ? `${b.first.customers} at the end of ${since}` : null} />
         <Kpi label="Their weekly value" value={`${$(b.last.weekly)}/wk`} now={b.last.weekly} before={b.first.weekly} vs={`end of ${since}`} hint={`about ${$(b.last.monthly)} a month`} />
-        {steps.length > 0 && <Kpi label={`Joined since ${since}`} value={plus(b.joined)} noChange tone={b.joined ? 'ok' : ''} hint={`+${$(b.weeklyJoined)}/wk · about ${b.averageJoined} a month`} />}
-        {steps.length > 0 && <Kpi label={`Left since ${since}`} value={minus(b.left)} noChange tone={b.left ? 'bad' : ''} hint={`−${$(b.weeklyLeft)}/wk · about ${b.averageLeft} a month`} />}
+        {steps.length > 0 && <Kpi label={`Joined since end of ${since}`} value={plus(b.joined)} noChange tone={b.joined ? 'ok' : ''} hint={`+${$(b.weeklyJoined)}/wk · about ${b.averageJoined} a month`} />}
+        {steps.length > 0 && <Kpi label={`Left since end of ${since}`} value={minus(b.left)} noChange tone={b.left ? 'bad' : ''} hint={`−${$(b.weeklyLeft)}/wk · about ${b.averageLeft} a month`} />}
         {steps.length > 0 && <Kpi label="Price & frequency changes" value={`${signed$(b.weeklyChanged)}/wk`} noChange help="For customers who stayed: the change in their weekly value from new prices or a different frequency." hint={`${b.upgrades} up · ${b.downgrades} down`} />}
       </Kpis>
       {rows.length > 1 && (
