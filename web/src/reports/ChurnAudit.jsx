@@ -68,11 +68,11 @@ export default function ChurnAudit({ onError }) {
         { key: 'stillCustomer', label: 'Still a customer', num: true, help: 'Cancellations whose customer was still on the books 5 weeks or more later.' },
         { key: 'early', label: 'Under 3 months', num: true },
         { key: 'skipRate', label: 'Skipped', num: true, format: (v) => pct(v) },
-        { key: 'lostBy', label: 'Losses recorded by', format: (v) => Object.entries(v || {}).sort((a, b) => b[1] - a[1]).map(([n, c]) => `${n} (${c})`).join(', ') || '–', csv: (v) => Object.entries(v || {}).map(([n, c]) => `${n} ${c}`).join('; '), sort: (x) => x.lost },
+        { key: 'lostBy', label: 'Lost, by who signed them up', help: 'Sales KPI\'s "created by" on each recurring loss: who created that customer\'s quote.', format: (v) => Object.entries(v || {}).sort((a, b) => b[1] - a[1]).map(([n, c]) => `${n} (${c})`).join(', ') || '–', csv: (v) => Object.entries(v || {}).map(([n, c]) => `${n} ${c}`).join('; '), sort: (x) => x.lost },
       ]} />
       <Charts>
         <Table title="What cancellation notes are about" help="Each recurring cancellation's note, sorted into a theme by its words (the notes themselves are on the Customers tab)." file="cancellation-themes" rows={themes} limit={12} cols={[{ key: 'theme', label: 'Theme' }, ...groupCols]} />
-        <Table title="Losses recorded by" help={"Sales KPI's \"created by\" on each recurring loss: who recorded it in MaidCentral."} file="losses-recorded-by" rows={people} limit={12} cols={[{ key: 'name', label: 'Person' }, ...groupCols]} />
+        <Table title="Losses by who signed the customer up" help={"Sales KPI's \"created by\" on each recurring loss: the person who created that customer's quote. It shows whose customers left, not who recorded the cancellation (MaidCentral doesn't show that)."} file="losses-by-who-signed-up" rows={people} limit={12} cols={[{ key: 'name', label: 'Person' }, ...groupCols]} />
       </Charts>
       {d.problems?.length > 0 && <Card title="Not read"><p className="small">{d.problems.map((p) => `${p.report}: ${p.message}`).join('; ')}</p></Card>}
       <SectionTitle help="Customers who left: no recurring service with a visit (done, skipped or booked) in the 5 weeks before the month end. Cancellations: MaidCentral's Cancelled Service, recurring service sets only.">How this is worked out</SectionTitle>

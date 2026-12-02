@@ -531,8 +531,9 @@ export function buildRecurring(d, { by }) {
 // many had none (their visits stopped) and how many came back later; MaidCentral's recurring
 // cancellations dated in the month, how many give "Other" or no reason, how many were customers
 // still on the books 5 weeks or more later (a change recorded as a cancellation), how many came
-// within 60 days of starting, and what their notes are about (themes only); who recorded the
-// losses (Sales KPI's "created by" on each loss); and the skip rate (Job Count). Then a recent
+// within 60 days of starting, and what their notes are about (themes only); whose customers the
+// losses were (Sales KPI's "created by" on each loss: who created the customer's quote, which is
+// not who recorded the cancellation); and the skip rate (Job Count). Then a recent
 // stretch against the months before it and the same months a year earlier.
 const NOTE_TAGS = [
   ['Pause or break', /\b(hold|paus|break|vacation|travel|out of town|snowbird|surgery|baby|temporar|for now|resume|restart|will call|call (back|when))/i],
@@ -671,7 +672,7 @@ function churnAuditInsights({ before: b, recent: r, lastYear: y }) {
   const people = (g) => Object.entries(g?.lostBy || {}).sort((a, c) => c[1] - a[1]);
   if (b && people(r).length) {
     const newcomers = people(r).filter(([n]) => !(b.lostBy || {})[n] && n !== 'Not recorded');
-    out.push({ tone: newcomers.length ? 'warn' : 'info', text: `Losses recorded in MaidCentral in ${r.label} by: ${people(r).slice(0, 4).map(([n, c]) => `${n} (${c})`).join(', ')}; in ${b.label}: ${people(b).slice(0, 4).map(([n, c]) => `${n} (${c})`).join(', ') || 'nobody'}.${newcomers.length ? ` ${newcomers.map(([n]) => n).join(' and ')} recorded none before.` : ''}` });
+    out.push({ tone: 'info', text: `Losses in ${r.label} by who signed the customer up (Sales KPI's "created by"): ${people(r).slice(0, 4).map(([n, c]) => `${n} (${c})`).join(', ')}; in ${b.label}: ${people(b).slice(0, 4).map(([n, c]) => `${n} (${c})`).join(', ') || 'nobody'}.${newcomers.length ? ` ${newcomers.map(([n]) => n).join(' and ')} had none before.` : ''}` });
   }
   return out;
 }

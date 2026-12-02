@@ -313,7 +313,7 @@ test('cancellation notes sorted into themes (no text kept)', () => {
     ['Pause or break', 'Schedule or frequency change', 'Moving', 'Price', 'Quality', 'Another company or cleaner', 'Payment', 'Health', 'Other note', 'No note', 'No note']);
 });
 
-test('why customers leave: left with or without a cancellation, changes recorded as cancellations, who recorded losses', () => {
+test('why customers leave: left with or without a cancellation, changes recorded as cancellations, whose customers were lost', () => {
   const set = (customer) => ({ customer, frequency: 'Every Two Weeks', fee: 200 });
   const pt = (month, date, names) => ({ label: `End of ${month}`, month, date, partial: false, members: recurringMembers(names.map(set)) });
   const points = [
@@ -340,7 +340,7 @@ test('why customers leave: left with or without a cancellation, changes recorded
   assert.equal(a.since, '2026-07');
   assert.deepEqual([a.groups.recent.label, a.groups.before.label], ['Jul 2026 – Sep 2026', 'Jun 2026']);
   assert.deepEqual([a.groups.recent.churn, a.groups.before.churn, a.groups.recent.leftNoCancelShare, a.groups.recent.stillShare], [18.2, 0, 50, 50]);
-  assert.match(a.insights.map((i) => i.text).join(' '), /Office One \(1\), Office Two \(1\)/);
+  assert.match(a.insights.map((i) => i.text).join(' '), /by who signed the customer up \(Sales KPI's "created by"\): Office One \(1\), Office Two \(1\)/);
 });
 
 test('quality over time: scorecards, consistency, skips and late days month by month', () => {

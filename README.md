@@ -169,7 +169,8 @@ browser ── /auth/*, /api/* ──> server (Express) ── your MaidCentral 
       reason, whose customer was still a customer 5 weeks later (a change recorded as a
       cancellation), within 3 months and 60 days of starting; cancellation-note themes
       (sorted by their words; no note text kept); skipped visits; and recurring losses by who
-      recorded them (Sales KPI). A chosen month to the last full month is set against the 6
+      signed the customer up (Sales KPI's "created by": the quote's creator, not who recorded
+      the cancellation). A chosen month to the last full month is set against the 6
       months before it and the same months a year earlier.
     - Money: revenue, booked, skipped, cancelled, lock-outs, revenue per paid hour by month, day by day and
       by weekday, recurring revenue gained and lost by week, the next 7 and 30 days.
