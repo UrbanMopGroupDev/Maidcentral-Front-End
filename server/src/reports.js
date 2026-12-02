@@ -524,6 +524,158 @@ export function buildRecurring(d, { by }) {
   return out;
 }
 
+// ---------- Why customers leave: what's behind the churn, month by month ----------
+//
+// For each month: customers who left (no visit in 5 weeks) and of them, how many had a recurring
+// cancellation recorded in MaidCentral (from 6 weeks before the month to a week after it), how
+// many had none (their visits stopped) and how many came back later; MaidCentral's recurring
+// cancellations dated in the month, how many give "Other" or no reason, how many were customers
+// still on the books 5 weeks or more later (a change recorded as a cancellation), how many came
+// within 60 days of starting, and what their notes are about (themes only); who recorded the
+// losses (Sales KPI's "created by" on each loss); and the skip rate (Job Count). Then a recent
+// stretch against the months before it and the same months a year earlier.
+const NOTE_TAGS = [
+  ['Pause or break', /\b(hold|paus|break|vacation|travel|out of town|snowbird|surgery|baby|temporar|for now|resume|restart|will call|call (back|when))/i],
+  ['Schedule or frequency change', /\b(frequen|every (2|two|3|three|4|four|other)|monthly|bi-?weekly|weekly|switch|chang|reschedul|new day|different day|time slot|less often|more often|new (service|set))/i],
+  ['Moving', /\b(mov(e|ed|ing)|relocat|sold (the |their )?house|new (house|home)|selling)/i],
+  ['Price', /\b(price|expens|afford|cost|budget|raise|increase|cheaper|money)/i],
+  ['Quality', /\b(quality|not clean|missed|unhappy|complain|poor|damag|dirty|disappoint|careless|rush)/i],
+  ['Another company or cleaner', /\b(another (company|service|cleaner)|other company|competitor|hired|own cleaner|family|daughter|do it (themselves|herself|himself))/i],
+  ['Payment', /\b(pay|card|declin|collections|owe)/i],
+  ['Health', /\b(sick|health|hospital|passed away|died|illness|cancer|assisted living)/i],
+];
+export const NOTE_THEMES = [...NOTE_TAGS.map(([t]) => t), 'Other note', 'No note'];
+export function noteTag(note) {
+  const t = String(note || '').trim();
+  if (!t) return 'No note';
+  const hit = NOTE_TAGS.find(([, re]) => re.test(t));
+  return hit ? hit[0] : 'Other note';
+}
+
+export function buildChurnAudit(d, { since } = {}) {
+  const points = d.points || [];
+  const trend = points.length ? baseTrend(points) : [];
+  const cancels = (d.cancels?.list || []).filter((c) => R.intervalOf(c.frequency));
+  const byKey = new Map();
+  for (const c of cancels) {
+    const k = R.personKey(c.customer);
+    if (!byKey.has(k)) byKey.set(k, []);
+    byKey.get(k).push(c);
+  }
+  const items = (d.salesMonths || []).flatMap((m) => m.items || []);
+  const days = d.jobs?.days || [];
+  const rows = [];
+  for (let i = 1; i < trend.length; i++) {
+    const r = trend[i];
+    const from = addDays(trend[i - 1].date, 1);
+    const to = r.date;
+    const leftKeys = (r.leftList || []).map((x) => R.personKey(x.customer));
+    const hadCancel = (k) => (byKey.get(k) || []).some((c) => c.cancelledOn >= addDays(from, -42) && c.cancelledOn <= addDays(to, 7));
+    const leftCancelled = leftKeys.filter(hadCancel).length;
+    const inMonth = cancels.filter((c) => c.cancelledOn >= from && c.cancelledOn <= to);
+    // A count at least 5 weeks after the cancellation: still a recurring customer there?
+    const later = (c) => points.find((p) => p.date >= addDays(c.cancelledOn, BASE_WINDOW)) || null;
+    const checkable = inMonth.filter(later);
+    const stillCustomer = checkable.filter((c) => later(c).members.has(R.personKey(c.customer))).length;
+    const lost = items.filter((x) => /lost/i.test(x.status) && x.date >= from && x.date <= to);
+    const j = jobsSummary(days, from, to);
+    rows.push({
+      label: r.label,
+      month: r.month,
+      from,
+      to,
+      partial: r.partial,
+      start: r.start,
+      joined: r.joined,
+      returning: r.returning,
+      left: r.left,
+      cameBack: r.cameBack,
+      churn: r.churn,
+      churnNotBack: r.churnNotBack,
+      leftCancelled,
+      leftNoCancel: r.left - leftCancelled,
+      cancelled: inMonth.length,
+      cancelledOther: inMonth.filter((c) => NO_REASON.test(c.reason)).length,
+      stillCustomer,
+      stillCheckable: checkable.length,
+      early: inMonth.filter((c) => tenureOf(c.clientSince, c.cancelledOn) === '< 3 months').length,
+      within60: inMonth.filter((c) => c.within60).length,
+      themes: Object.fromEntries(NOTE_THEMES.map((t) => [t, inMonth.filter((c) => noteTag(c.notes) === t).length])),
+      lost: lost.length,
+      lostBy: Object.fromEntries(countBy(lost, (x) => [x.createdBy || 'Not recorded']).map(({ key, count }) => [key, count])),
+      skipped: j.skipped.n,
+      visits: j.booked.n,
+      skipRate: j.skipRate,
+      cancelledVisits: j.cancelled.n,
+    });
+  }
+  const full = rows.filter((r) => !r.partial);
+  // The recent stretch: from `since` (a month, "2026-07") to the last full month; else the last 5.
+  const sinceAt = since ? full.findIndex((r) => r.from.slice(0, 7) === since) : -1;
+  const startAt = sinceAt >= 0 ? sinceAt : Math.max(full.length - 5, 0);
+  const recent = full.slice(startAt);
+  const before = full.slice(Math.max(startAt - 6, 0), startAt);
+  const lastYear = full.filter((r) => recent.some((x) => x.from.slice(0, 7) === `${Number(r.from.slice(0, 4)) + 1}${r.from.slice(4, 7)}`));
+  const name = (rs) => (rs.length ? `${rs[0].month}${rs.length > 1 ? ` – ${rs[rs.length - 1].month}` : ''}` : null);
+  const agg = (rs) => {
+    if (!rs.length) return null;
+    const t = (k) => sum(rs, (r) => r[k]);
+    const merge = (k) => {
+      const m = {};
+      for (const r of rs) for (const [key, n] of Object.entries(r[k])) m[key] = (m[key] || 0) + n;
+      return m;
+    };
+    return {
+      label: name(rs),
+      months: rs.length,
+      churn: pct(t('left'), t('start')),
+      churnNotBack: pct(t('left') - t('cameBack'), t('start')),
+      leftPerMonth: r1(t('left') / rs.length),
+      joinedPerMonth: r1(t('joined') / rs.length),
+      leftNoCancelShare: pct(t('leftNoCancel'), t('left')),
+      cameBackShare: pct(t('cameBack'), t('left')),
+      cancelledPerMonth: r1(t('cancelled') / rs.length),
+      cancellationsPer100: pct(t('cancelled'), t('start')),
+      otherShare: pct(t('cancelledOther'), t('cancelled')),
+      stillShare: pct(t('stillCustomer'), t('stillCheckable')),
+      earlyShare: pct(t('early'), t('cancelled')),
+      within60Share: pct(t('within60'), t('cancelled')),
+      skipRate: pct(t('skipped'), t('visits')),
+      lostPerMonth: r1(t('lost') / rs.length),
+      themes: merge('themes'),
+      lostBy: merge('lostBy'),
+      cancelled: t('cancelled'),
+      left: t('left'),
+    };
+  };
+  const groups = { before: agg(before), recent: agg(recent), lastYear: agg(lastYear) };
+  const out = { rows, groups, since: recent[0]?.from.slice(0, 7) || null, months: full.map((r) => ({ value: r.from.slice(0, 7), label: r.month })) };
+  out.insights = churnAuditInsights(groups);
+  return out;
+}
+
+function churnAuditInsights({ before: b, recent: r, lastYear: y }) {
+  const out = [];
+  if (!r) return out;
+  const vs = (k, unit = '%') => [b?.[k] != null && `${b[k]}${unit} in ${b.label}`, y?.[k] != null && `${y[k]}${unit} in ${y.label}`].filter(Boolean).join(' and ') || 'no earlier figure';
+  out.push({ tone: b && r.churn > b.churn + 1 ? 'bad' : 'info', text: `${r.churn}% of recurring customers left each month in ${r.label} (${r.leftPerMonth} a month), against ${vs('churn')}. ${r.joinedPerMonth} joined a month, against ${[b && `${b.joinedPerMonth} in ${b.label}`, y && `${y.joinedPerMonth} in ${y.label}`].filter(Boolean).join(' and ')}.` });
+  if (b && r.leftNoCancelShare != null) out.push({ tone: r.leftNoCancelShare > (b.leftNoCancelShare ?? 0) + 10 ? 'warn' : 'info', text: `Of the customers who left in ${r.label}, ${r.leftNoCancelShare}% had no cancellation recorded in MaidCentral (their visits just stopped), against ${vs('leftNoCancelShare')}. ${r.cameBackShare}% have come back since (recent months have had less time to).` });
+  if (b && r.cancelledPerMonth != null) out.push({ tone: r.cancellationsPer100 > (b.cancellationsPer100 ?? 0) + 1 ? 'warn' : 'info', text: `MaidCentral recorded ${r.cancelledPerMonth} recurring cancellations a month in ${r.label} (${r.cancellationsPer100} per 100 customers), against ${vs('cancelledPerMonth', '')} a month.` });
+  if (b && r.otherShare != null) out.push({ tone: r.otherShare > (b.otherShare ?? 0) + 15 ? 'warn' : 'info', text: `${r.otherShare}% of those cancellations give "Other" or no reason, against ${vs('otherShare')}.` });
+  if (b && r.stillShare != null) out.push({ tone: r.stillShare > (b.stillShare ?? 0) + 10 ? 'warn' : 'info', text: `${r.stillShare}% of the cancellations were customers still on the books 5 weeks later (a frequency, price or home change recorded as a cancellation, not a loss), against ${vs('stillShare')}.` });
+  if (b && r.skipRate != null) out.push({ tone: r.skipRate > (b.skipRate ?? 0) + 2 ? 'warn' : 'info', text: `${r.skipRate}% of booked visits were skipped in ${r.label}, against ${vs('skipRate')}.` });
+  if (b && r.earlyShare != null) out.push({ tone: r.earlyShare > (b.earlyShare ?? 0) + 10 ? 'warn' : 'info', text: `${r.earlyShare}% of the cancellations came within 3 months of starting, against ${vs('earlyShare')}.` });
+  const top = (g) => Object.entries(g?.themes || {}).filter(([t]) => t !== 'No note').sort((a, c) => c[1] - a[1]).filter(([, n]) => n).slice(0, 3);
+  const noNote = (g) => (g?.cancelled ? pct(g.themes['No note'] || 0, g.cancelled) : null);
+  if (r.cancelled) out.push({ tone: 'info', text: `Cancellation notes in ${r.label}: ${top(r).map(([t, n]) => `${t.toLowerCase()} (${n})`).join(', ') || 'none with a theme'}; ${noNote(r)}% have no note${noNote(b) != null ? ` (${noNote(b)}% in ${b.label})` : ''}.` });
+  const people = (g) => Object.entries(g?.lostBy || {}).sort((a, c) => c[1] - a[1]);
+  if (b && people(r).length) {
+    const newcomers = people(r).filter(([n]) => !(b.lostBy || {})[n] && n !== 'Not recorded');
+    out.push({ tone: newcomers.length ? 'warn' : 'info', text: `Losses recorded in MaidCentral in ${r.label} by: ${people(r).slice(0, 4).map(([n, c]) => `${n} (${c})`).join(', ')}; in ${b.label}: ${people(b).slice(0, 4).map(([n, c]) => `${n} (${c})`).join(', ') || 'nobody'}.${newcomers.length ? ` ${newcomers.map(([n]) => n).join(' and ')} recorded none before.` : ''}` });
+  }
+  return out;
+}
+
 // ---------- Sections ----------
 
 export function buildOverview(d, { period: P, previous: Q, today }) {
@@ -1004,7 +1156,7 @@ function qualityInsights(o) {
 
 // ---------- Loading a section ----------
 
-export const SECTIONS = ['overview', 'recurring', 'money', 'pricing', 'sales', 'customers', 'cleaners', 'quality'];
+export const SECTIONS = ['overview', 'recurring', 'churn', 'money', 'pricing', 'sales', 'customers', 'cleaners', 'quality'];
 
 // One report that couldn't be read doesn't stop the others: it's listed in `problems`.
 async function attempt(problems, label, p) {
@@ -1056,24 +1208,36 @@ export async function reportSection(mc, section, q = {}) {
       .filter(Boolean);
   };
   let body;
-  if (section === 'recurring') {
+  // Unique recurring customers at month ends (5 weeks of Gross Profit by Service Set each).
+  const monthPointsLoaded = async (span) => {
+    const points = basePoints(monthBlocks(today, span), today);
+    // Months before the business used MaidCentral can't be read: that's no data, not a problem.
+    const windows = await Promise.all(points.map((p) => R.serviceSets(mc, addDays(p.date, -(BASE_WINDOW - 1)), p.date).then((v) => ({ v }), (e) => {
+      if (e?.code === 'expired' || e?.code === 'blocked') throw e;
+      return { e };
+    })));
+    const firstOk = windows.findIndex((w) => w.v?.sets?.length);
+    windows.forEach((w, i) => {
+      if (w.e && (firstOk < 0 || i > firstOk)) problems.push({ report: `Gross Profit by Service Set (5 weeks to ${points[i].date})`, message: w.e.message });
+    });
+    const out = points.map((p, i) => (windows[i].v ? { ...p, members: recurringMembers(windows[i].v.sets) } : null)).filter(Boolean);
+    while (out.length > 1 && !out[0].members.size) out.shift();
+    return out;
+  };
+  if (section === 'churn') {
+    const span = [12, 24].includes(Number(q.span)) ? Number(q.span) : 24;
+    const blocks2 = monthBlocks(today, span);
+    const [points, cancels, salesMonths, jobs] = await Promise.all([
+      monthPointsLoaded(span),
+      t('Cancelled Service', R.cancellations(mc, addDays(blocks2[0].from, -60), today)),
+      t('Sales KPI (by month)', Promise.all(blocks2.map((b) => R.sales(mc, b.from, b.to < today ? b.to : today).then((x) => ({ ...b, items: x.items }))))),
+      t('Job Count Status by Date', R.jobDays(mc, addDays(blocks2[0].from, -31), yesterday)),
+    ]);
+    body = { ...buildChurnAudit({ points, cancels, salesMonths, jobs }, { since: /^\d{4}-\d{2}$/.test(q.since || '') ? q.since : null }), span };
+  } else if (section === 'recurring') {
     const by = q.by === 'week' ? 'week' : 'month';
     const span = by === 'week' ? ([13, 26, 52].includes(Number(q.span)) ? Number(q.span) : 26) : ([12, 24, 36, 60].includes(Number(q.span)) ? Number(q.span) : 12);
-    const pointsP = by === 'week'
-      ? weekPointsLoaded(span)
-      : (async () => {
-        const points = basePoints(monthBlocks(today, span), today);
-        // Months before the business used MaidCentral can't be read: that's no data, not a problem.
-        const windows = await Promise.all(points.map((p) => R.serviceSets(mc, addDays(p.date, -(BASE_WINDOW - 1)), p.date).then((v) => ({ v }), (e) => {
-          if (e?.code === 'expired' || e?.code === 'blocked') throw e;
-          return { e };
-        })));
-        const firstOk = windows.findIndex((w) => w.v?.sets?.length);
-        windows.forEach((w, i) => {
-          if (w.e && (firstOk < 0 || i > firstOk)) problems.push({ report: `Gross Profit by Service Set (5 weeks to ${points[i].date})`, message: w.e.message });
-        });
-        return points.map((p, i) => (windows[i].v ? { ...p, members: recurringMembers(windows[i].v.sets) } : null)).filter(Boolean);
-      })();
+    const pointsP = by === 'week' ? weekPointsLoaded(span) : monthPointsLoaded(span);
     const [points, cancels] = await Promise.all([pointsP, t('Cancelled Service', R.cancellations(mc, addDays(today, by === 'week' ? -7 * (span + 6) : -31 * (span + 2)), today))]);
     while (points.length > 1 && !points[0].members.size) points.shift(); // before MaidCentral had any
     body = { ...buildRecurring({ points, cancels }, { by }), span };

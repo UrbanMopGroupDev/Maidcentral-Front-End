@@ -5,7 +5,7 @@ import * as P from './fixtures/mc-pages.js';
 import {
   previousPeriod, monthBlocks, periodOf, jobsSummary, staffSummary, tenureOf, cancellationSummary,
   recurringBook, setRates, turnoverSummary, capacitySummary, buildOverview, buildCustomers, buildSales, buildCleaners, buildQuality, buildPricing,
-  reportSection, recurringMembers, basePoints, baseTrend, baseSummary, weekPoints, uniqueSets, buildRecurring,
+  reportSection, recurringMembers, basePoints, baseTrend, baseSummary, weekPoints, uniqueSets, buildRecurring, noteTag, buildChurnAudit,
 } from '../src/reports.js';
 
 const TODAY = '2026-12-02';
@@ -305,4 +305,39 @@ test('months before MaidCentral has data are not problems; later unreadable mont
   assert.ok(n >= 12);
   assert.deepEqual(r.problems.filter((p) => /Gross Profit/.test(p.report)).map((p) => p.report), ['Gross Profit by Service Set (5 weeks to 2026-10-31)'], 'only the unreadable month after the data starts');
   assert.equal(r.points[0].date, '2026-09-30', 'counted from the first month with visits');
+});
+
+test('cancellation notes sorted into themes (no text kept)', () => {
+  assert.deepEqual(['Going on vacation until March', 'Switching to every 4 weeks', 'Moving to Seattle', 'Too expensive after the price increase', 'Kitchen was missed again', 'Hired another company', 'Card declined', 'In the hospital', 'See email', '', null].map(noteTag),
+    ['Pause or break', 'Schedule or frequency change', 'Moving', 'Price', 'Quality', 'Another company or cleaner', 'Payment', 'Health', 'Other note', 'No note', 'No note']);
+});
+
+test('why customers leave: left with or without a cancellation, changes recorded as cancellations, who recorded losses', () => {
+  const set = (customer) => ({ customer, frequency: 'Every Two Weeks', fee: 200 });
+  const pt = (month, date, names) => ({ label: `End of ${month}`, month, date, partial: false, members: recurringMembers(names.map(set)) });
+  const points = [
+    pt('May 2026', '2026-05-31', ['Ada Example', 'Bo Example', 'Cy Example', 'Di Example', 'Ed Example']),
+    pt('Jun 2026', '2026-06-30', ['Ada Example', 'Bo Example', 'Cy Example', 'Di Example', 'Ed Example']),
+    // July: Bo left with a cancellation, Cy left with none (visits stopped).
+    pt('Jul 2026', '2026-07-31', ['Ada Example', 'Di Example', 'Ed Example']),
+    // August: Di's service was "cancelled" on Aug 3 but Di is still a customer (a change).
+    pt('Aug 2026', '2026-08-31', ['Ada Example', 'Di Example', 'Ed Example']),
+    pt('Sep 2026', '2026-09-30', ['Ada Example', 'Di Example', 'Ed Example']),
+  ];
+  const cancels = { list: [
+    { customer: 'Example, Bo', cancelledOn: '2026-07-10', frequency: 'Every Two Weeks', reason: 'Other', clientSince: '2026-06-01', notes: '' },
+    { customer: 'Example, Di', cancelledOn: '2026-08-03', frequency: 'Every Two Weeks', reason: 'Other', clientSince: '2025-01-01', notes: 'Changing to every 4 weeks' },
+  ] };
+  const salesMonths = [{ items: [{ status: 'Lost', date: '2026-07-10', createdBy: 'Office One' }, { status: 'Lost', date: '2026-08-03', createdBy: 'Office Two' }] }];
+  const jobs = { days: [day('2026-07-15', [20, 4000], { skipped: { n: 4, amount: 800 } }), day('2026-06-15', [20, 4000], { skipped: { n: 1, amount: 200 } })] };
+  const a = buildChurnAudit({ points, cancels, salesMonths, jobs }, { since: '2026-07' });
+  const jul = a.rows.find((r) => r.month === 'Jul 2026');
+  assert.deepEqual([jul.start, jul.left, jul.leftCancelled, jul.leftNoCancel, jul.cancelled, jul.cancelledOther, jul.early, jul.skipped], [5, 2, 1, 1, 1, 1, 1, 4]);
+  assert.deepEqual(jul.lostBy, { 'Office One': 1 });
+  const aug = a.rows.find((r) => r.month === 'Aug 2026');
+  assert.deepEqual([aug.cancelled, aug.stillCustomer, aug.stillCheckable, aug.themes['Schedule or frequency change']], [1, 1, 1, 1], 'Di was still a customer 5 weeks later');
+  assert.equal(a.since, '2026-07');
+  assert.deepEqual([a.groups.recent.label, a.groups.before.label], ['Jul 2026 – Sep 2026', 'Jun 2026']);
+  assert.deepEqual([a.groups.recent.churn, a.groups.before.churn, a.groups.recent.leftNoCancelShare, a.groups.recent.stillShare], [18.2, 0, 50, 50]);
+  assert.match(a.insights.map((i) => i.text).join(' '), /Office One \(1\), Office Two \(1\)/);
 });

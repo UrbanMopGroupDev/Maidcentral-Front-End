@@ -114,7 +114,7 @@ export default function Reports({ onError }) {
               <Icon name="alert" size={16} /> Some of MaidCentral's reports couldn't be read, so parts of this page are missing: {d.problems.map((p) => `${p.report} (${p.message})`).join('; ')}
             </div>
           )}
-          <View d={d} onTab={setTab} rec={rec} setRec={setRec} />
+          <View d={d} onTab={setTab} rec={rec} setRec={setRec} onError={onError} />
         </div>
       )}
       {tab === 'explain' && <Explain data={checked.data?.checked?.length ? checked.data : lastData} />}

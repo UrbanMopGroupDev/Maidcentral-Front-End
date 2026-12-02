@@ -1,15 +1,33 @@
 // Recurring customers over time: unique recurring customers month by month (as far back as
 // MaidCentral has visits) or week by week, with joins, leaves and the frequency mix.
+import { useState } from 'react';
 import { Insights } from './ui.jsx';
 import RecurringBase from './Base.jsx';
+import ChurnAudit from './ChurnAudit.jsx';
 
 const SPANS = { month: [['12', '12 months'], ['24', '2 years'], ['36', '3 years'], ['60', '5 years']], week: [['13', '13 weeks'], ['26', '26 weeks'], ['52', '52 weeks']] };
 
-export default function Recurring({ d, rec, setRec }) {
+export default function Recurring({ d, rec, setRec, onError }) {
   const by = d.by || rec.by;
+  const [view, setView] = useState('counts');
+  const views = (
+    <div className="chips">
+      <button className={view === 'counts' ? 'chip on' : 'chip'} onClick={() => setView('counts')}>Customer counts</button>
+      <button className={view === 'why' ? 'chip on' : 'chip'} onClick={() => setView('why')}>Why customers leave</button>
+    </div>
+  );
+  if (view === 'why') {
+    return (
+      <>
+        <div className="toolbar">{views}</div>
+        <ChurnAudit onError={onError} />
+      </>
+    );
+  }
   return (
     <>
       <div className="toolbar">
+        {views}
         <div className="chips">
           <button className={rec.by === 'month' ? 'chip on' : 'chip'} onClick={() => setRec({ by: 'month', span: '12' })}>Month by month</button>
           <button className={rec.by === 'week' ? 'chip on' : 'chip'} onClick={() => setRec({ by: 'week', span: '26' })}>Week by week</button>
