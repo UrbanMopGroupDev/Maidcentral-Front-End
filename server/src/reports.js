@@ -1110,12 +1110,81 @@ function cleanerInsights(o) {
   return out;
 }
 
+// Consistency rows summed: cleans by the usual team, at the usual time, arriving in the window,
+// and different cleaners per customer.
+export function consistencySummary(list) {
+  const jobs = sum(list || [], (r) => r.jobs);
+  return { customers: (list || []).length, jobs, sameTeam: pct(sum(list || [], (r) => r.byTeam), jobs), sameTime: pct(sum(list || [], (r) => r.atTime), jobs), onTime: pct(sum(list || [], (r) => r.onTime), jobs), cleanersPerCustomer: list?.length ? r1(sum(list, (r) => r.uniqueTechs) / list.length) : null };
+}
+
+// Quality month by month: scorecards and late days (Employee Stats), consistency (Consistency,
+// read a month at a time), skips, lock-outs and cancelled visits (Job Count).
+export function buildQualityTrend(d, { blocks, today }) {
+  const yesterday = addDays(today, -1);
+  const staffBy = new Map((d.staffMonths || []).map((x) => [x.from, staffSummary(x.cleaners)]));
+  const consBy = new Map((d.consistencyMonths || []).map((x) => [x.from, x.rows ? consistencySummary(x.rows) : null]));
+  const months = blocks.map((b) => {
+    const to = b.to < yesterday ? b.to : yesterday;
+    const st = staffBy.get(b.from);
+    const c = consBy.get(b.from);
+    const j = jobsSummary(d.jobs?.days || [], b.from, to);
+    return {
+      label: b.label,
+      from: b.from,
+      to,
+      partial: b.partial,
+      scoreAverage: st?.scoreAverage ?? null,
+      concernShare: st?.concernShare ?? null,
+      scorecards: st ? st.scorecards.s4 + st.scorecards.s3 + st.scorecards.s2 + st.scorecards.s1 + st.scorecards.s0 : null,
+      lateShare: st?.daysWorked ? pct(st.late, st.daysWorked) : null,
+      late: st?.late ?? null,
+      sameTeam: c?.sameTeam ?? null,
+      sameTime: c?.sameTime ?? null,
+      onTime: c?.onTime ?? null,
+      cleanersPerCustomer: c?.cleanersPerCustomer ?? null,
+      consistencyCustomers: c?.customers ?? null,
+      skipRate: j.skipRate,
+      skipped: j.skipped.n,
+      lockouts: j.lockout.n,
+      cancelledVisits: j.cancelled.n,
+      visits: j.booked.n,
+    };
+  });
+  const firstWithData = months.findIndex((m) => m.visits || m.scorecards);
+  const rows = firstWithData > 0 ? months.slice(firstWithData) : months;
+  const full = rows.filter((m) => !m.partial);
+  const out = { months: rows };
+  const ins = [];
+  if (full.length >= 3) {
+    const last = full[full.length - 1];
+    const earlier = full.slice(0, -1);
+    const avg = (k) => {
+      const v = earlier.map((m) => m[k]).filter((x) => x != null);
+      return v.length ? r1(v.reduce((a, b) => a + b, 0) / v.length) : null;
+    };
+    const say = [
+      ['sameTeam', 'cleans by the usual team', '%', false],
+      ['onTime', 'arrivals in the window', '%', false],
+      ['cleanersPerCustomer', 'different cleaners per customer', '', true],
+      ['skipRate', 'booked visits skipped', '%', true],
+      ['concernShare', 'scorecards with concerns', '%', true],
+      ['lateShare', 'days late', '%', true],
+    ];
+    for (const [k, what, unit, lowerIsBetter] of say) {
+      const a = avg(k);
+      if (a == null || last[k] == null) continue;
+      const diff = last[k] - a;
+      const big = unit === '%' ? Math.abs(diff) >= 3 : Math.abs(diff) >= 0.5;
+      if (big) ins.push({ tone: (diff > 0) === lowerIsBetter ? 'warn' : 'good', text: `${last.label}: ${last[k]}${unit} ${what}, against ${a}${unit} on average in the ${earlier.length} months before.` });
+    }
+  }
+  out.insights = ins;
+  return out;
+}
+
 export function buildQuality(d, { period: P, previous: Q }) {
   const rows = d.consistency?.rows || [];
-  const c = (list) => {
-    const jobs = sum(list, (r) => r.jobs);
-    return { customers: list.length, jobs, sameTeam: pct(sum(list, (r) => r.byTeam), jobs), sameTime: pct(sum(list, (r) => r.atTime), jobs), onTime: pct(sum(list, (r) => r.onTime), jobs), cleanersPerCustomer: list.length ? r1(sum(list, (r) => r.uniqueTechs) / list.length) : null };
-  };
+  const c = consistencySummary;
   const teams = new Map();
   for (const r of rows) for (const t of teamsOf(r.teams).length ? teamsOf(r.teams) : ['No team']) {
     if (!teams.has(t)) teams.set(t, []);
@@ -1156,7 +1225,7 @@ function qualityInsights(o) {
 
 // ---------- Loading a section ----------
 
-export const SECTIONS = ['overview', 'recurring', 'churn', 'money', 'pricing', 'sales', 'customers', 'cleaners', 'quality'];
+export const SECTIONS = ['overview', 'recurring', 'churn', 'money', 'pricing', 'sales', 'customers', 'cleaners', 'quality', 'qualityTrend'];
 
 // One report that couldn't be read doesn't stop the others: it's listed in `problems`.
 async function attempt(problems, label, p) {
@@ -1224,7 +1293,18 @@ export async function reportSection(mc, section, q = {}) {
     while (out.length > 1 && !out[0].members.size) out.shift();
     return out;
   };
-  if (section === 'churn') {
+  if (section === 'qualityTrend') {
+    const [sm, jobs, consistencyMonths] = await Promise.all([
+      t('Employee Stats (by month)', staffMonths()),
+      t('Job Count Status by Date', R.jobDays(mc, blocks[0].from, yesterday)),
+      Promise.all(blocks.map((b) => {
+        const to = b.to < yesterday ? b.to : yesterday;
+        if (to < b.from) return { from: b.from, rows: null };
+        return t(`Consistency (${b.label})`, R.consistency(mc, b.from, to)).then((x) => ({ from: b.from, rows: x?.rows || null }));
+      })),
+    ]);
+    body = buildQualityTrend({ staffMonths: sm, jobs, consistencyMonths }, ctx);
+  } else if (section === 'churn') {
     const span = [12, 24].includes(Number(q.span)) ? Number(q.span) : 24;
     const blocks2 = monthBlocks(today, span);
     const [points, cancels, salesMonths, jobs] = await Promise.all([

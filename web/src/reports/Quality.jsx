@@ -1,9 +1,25 @@
 // Quality: scorecards, consistency (the same team, at the same time, arriving on time), skips,
 // lock-outs and late days.
 import { Kpi, Kpis, Insights, SectionTitle, BarChart, Charts, Table, HBars, pct, num, fmtDate, fmtDay } from './ui.jsx';
+import { useState } from 'react';
 import { Card } from '../ui.jsx';
+import QualityTrend from './QualityTrend.jsx';
 
-export default function Quality({ d }) {
+export default function Quality({ d, months, onError }) {
+  const [view, setView] = useState('period');
+  const views = (
+    <div className="toolbar">
+      <div className="chips">
+        <button className={view === 'period' ? 'chip on' : 'chip'} onClick={() => setView('period')}>This period</button>
+        <button className={view === 'trend' ? 'chip on' : 'chip'} onClick={() => setView('trend')}>Over time</button>
+      </div>
+    </div>
+  );
+  if (view === 'trend') return <>{views}<QualityTrend months={months} onError={onError} /></>;
+  return <>{views}<QualityPeriod d={d} /></>;
+}
+
+function QualityPeriod({ d }) {
   const s = d.scores?.now;
   const sb = d.scores?.before;
   const c = d.consistency;

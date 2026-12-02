@@ -6,6 +6,7 @@ import {
   previousPeriod, monthBlocks, periodOf, jobsSummary, staffSummary, tenureOf, cancellationSummary,
   recurringBook, setRates, turnoverSummary, capacitySummary, buildOverview, buildCustomers, buildSales, buildCleaners, buildQuality, buildPricing,
   reportSection, recurringMembers, basePoints, baseTrend, baseSummary, weekPoints, uniqueSets, buildRecurring, noteTag, buildChurnAudit,
+  consistencySummary, buildQualityTrend,
 } from '../src/reports.js';
 
 const TODAY = '2026-12-02';
@@ -340,4 +341,32 @@ test('why customers leave: left with or without a cancellation, changes recorded
   assert.deepEqual([a.groups.recent.label, a.groups.before.label], ['Jul 2026 – Sep 2026', 'Jun 2026']);
   assert.deepEqual([a.groups.recent.churn, a.groups.before.churn, a.groups.recent.leftNoCancelShare, a.groups.recent.stillShare], [18.2, 0, 50, 50]);
   assert.match(a.insights.map((i) => i.text).join(' '), /Office One \(1\), Office Two \(1\)/);
+});
+
+test('quality over time: scorecards, consistency, skips and late days month by month', () => {
+  const rows = (sameTeam) => [
+    { customer: 'Ada Example', jobs: 4, byTeam: sameTeam, atTime: 4, uniqueTechs: 2, onTime: 3 },
+    { customer: 'Bo Example', jobs: 6, byTeam: 6, atTime: 3, uniqueTechs: 1, onTime: 6 },
+  ];
+  assert.deepEqual(consistencySummary(rows(4)), { customers: 2, jobs: 10, sameTeam: 100, sameTime: 70, onTime: 90, cleanersPerCustomer: 1.5 });
+  assert.deepEqual(consistencySummary(null), { customers: 0, jobs: 0, sameTeam: null, sameTime: null, onTime: null, cleanersPerCustomer: null });
+  const blocks = monthBlocks(TODAY, 6); // Jul 2026 to Dec 2026 (so far)
+  const staffMonths = blocks.map((b, i) => ({ from: b.from, cleaners: [cleaner('Ada Example', i === 4 ? { s4: 6, s2: 2, s0: 2, late: 4 } : {})] }));
+  const consistencyMonths = blocks.map((b, i) => ({ from: b.from, rows: i === 0 ? null : rows(i === 4 ? 0 : 4) }));
+  const jobs = { days: blocks.map((b, i) => day(b.from, [90, 18000], { skipped: { n: i === 4 ? 30 : 10, amount: 0 }, lockout: { n: 1, amount: 0 }, cancelled: { n: i === 1 ? 5 : 0, amount: 0 } })) };
+  const q = buildQualityTrend({ staffMonths, jobs, consistencyMonths }, { blocks, today: TODAY });
+  assert.deepEqual(q.months.map((m) => m.label), blocks.map((b) => b.label));
+  const jul = q.months[0];
+  assert.deepEqual([jul.scoreAverage, jul.concernShare, jul.scorecards, jul.sameTeam, jul.skipRate, jul.lockouts, jul.visits], [4, 0, 10, null, 9.9, 1, 101]);
+  const aug = q.months[1];
+  assert.deepEqual([aug.sameTeam, aug.onTime, aug.cleanersPerCustomer, aug.cancelledVisits], [100, 90, 1.5, 5]);
+  const nov = q.months[4];
+  assert.deepEqual([nov.scoreAverage, nov.concernShare, nov.lateShare, nov.sameTeam, nov.skipRate], [2.8, 40, 20, 60, 24.8]);
+  assert.equal(q.months[5].partial, true);
+  // November (the last full month) against the months before it.
+  const said = q.insights.map((i) => i.text).join(' ');
+  assert.match(said, /Nov 2026: 60% cleans by the usual team, against 100% on average/);
+  assert.match(said, /Nov 2026: 24.8% booked visits skipped/);
+  assert.match(said, /Nov 2026: 40% scorecards with concerns/);
+  assert.ok(q.insights.every((i) => i.tone === 'warn'));
 });

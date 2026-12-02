@@ -164,6 +164,13 @@ browser ── /auth/*, /api/* ──> server (Express) ── your MaidCentral 
       they have a recurring service with a visit in the 5 weeks before; joined (new or
       returning), left (and whether they came back), monthly churn (left ÷ customers at the
       start of the month, and "not back"), the frequency mix and weekly value, with names.
+      Why customers leave: month by month, customers who left with or without a recurring
+      cancellation recorded and whether they came back; cancellations with "Other" or no
+      reason, whose customer was still a customer 5 weeks later (a change recorded as a
+      cancellation), within 3 months and 60 days of starting; cancellation-note themes
+      (sorted by their words; no note text kept); skipped visits; and recurring losses by who
+      recorded them (Sales KPI). A chosen month to the last full month is set against the 6
+      months before it and the same months a year earlier.
     - Money: revenue, booked, skipped, cancelled, lock-outs, revenue per paid hour by month, day by day and
       by weekday, recurring revenue gained and lost by week, the next 7 and 30 days.
     - Pricing: each service set's revenue per labour hour (no assumed costs), customers well
@@ -183,7 +190,9 @@ browser ── /auth/*, /api/* ──> server (Express) ── your MaidCentral 
     - Cleaners: each cleaner's days, lates, hours on jobs vs paid, revenue, scorecards and
       what to look at; month by month; headcount, turnover and who stays after being hired.
     - Quality: scorecards, consistency (usual team, usual time, arrival in the window,
-      cleaners per customer), skips, lock-outs, late days.
+      cleaners per customer), skips, lock-outs, late days. Over time: the same month by month
+      for 6 or 12 months (Employee Stats and Consistency read a month at a time, Job Count),
+      with the last full month against the months before it.
     - How it's worked out: which MaidCentral report each number comes from, the formulas,
       and when each report was last read.
     MaidCentral reports read (GETs of the report pages, read by column name so added or moved
