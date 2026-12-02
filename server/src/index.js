@@ -24,7 +24,6 @@ import { createHash } from 'node:crypto';
 import { prewarm } from './territory.js';
 import { parseTokens } from './placement/tokens.js';
 import { createHubUser } from './placement/hub-user.js';
-import { scheduleReportSelfCheck } from './report-selfcheck.js';
 import { createPlacement } from './placement/service.js';
 import { createPlacementRouter } from './placement/api.js';
 import { MemoryPlacementStore, PgPlacementStore } from './placement/store.js';
@@ -87,7 +86,6 @@ if (tokens.length) {
 }
 await hubUser.init().catch((e) => console.warn('placement: Hub user:', e.message));
 hubUser.start();
-scheduleReportSelfCheck({ hubUser });
 
 const staticDir = path.join(HERE, '..', '..', 'web', 'dist');
 const app = createApp({

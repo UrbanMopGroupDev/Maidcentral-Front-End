@@ -284,8 +284,10 @@ export function setEconomics(sets, A, paidFactor = 1) {
   const keep = Math.max(1 - A.variable / 100 - A.targetMargin / 100, 0.05);
   return (sets || []).map((s) => {
     // "Closed Jobs" are completed cleans that have been closed out (a part of "Complete Jobs").
+    // Labour per clean is the period's own: Total Labor Hrs ÷ completed cleans (MaidCentral's
+    // "Avg Labor Hrs/Job" can cover other cleans), so the margin and the suggested price agree.
     const visits = s.complete || 0;
-    const perVisit = s.avgLaborHours > 0 ? s.avgLaborHours : visits > 0 && s.laborHours > 0 ? s.laborHours / visits : null;
+    const perVisit = visits > 0 && s.laborHours > 0 ? s.laborHours / visits : s.avgLaborHours > 0 ? s.avgLaborHours : null;
     const labourHours = s.laborHours > 0 ? s.laborHours : perVisit ? perVisit * visits : 0;
     const revenue = s.revenue || 0;
     const labour = labourHours * paidFactor * labourRate(A);

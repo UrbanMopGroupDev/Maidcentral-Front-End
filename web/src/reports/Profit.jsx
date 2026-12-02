@@ -14,7 +14,7 @@ export default function Profit({ d, A }) {
   return (
     <>
       <p className="muted small kpi-period">
-        From MaidCentral's Gross Profit by Service Set: every service set with cleans in the period. Labour cost = the clean's usual hours (its average labour hours per completed clean)
+        From MaidCentral's Gross Profit by Service Set: every service set with cleans in the period. Labour cost = the clean's usual hours (its labour hours ÷ completed cleans in the period)
         {d.paidFactor > 1 ? ` × ${d.paidFactor} for paid time between jobs (paid hours ÷ job hours from Employee Stats)` : ''} × {$2(A.labour * (1 + A.onCost / 100))} an hour.
       </p>
       <Kpis>
@@ -41,7 +41,7 @@ export default function Profit({ d, A }) {
           { key: 'frequency', label: 'Frequency' },
           { key: 'teams', label: 'Team' },
           { key: 'fee', label: 'Price now', num: true, format: (v) => $(v) },
-          { key: 'perVisitHours', label: 'Usual hours', num: true, format: (v, r) => `${num(v, 1)}${r.allowedHours ? ` / ${num(r.allowedHours, 1)}` : ''}`, help: 'Average labour hours per clean / allowed hours.' },
+          { key: 'perVisitHours', label: 'Usual hours', num: true, format: (v, r) => `${num(v, 1)}${r.allowedHours ? ` / ${num(r.allowedHours, 1)}` : ''}`, help: 'Labour hours per completed clean in the period / allowed hours.' },
           { key: 'margin', label: 'Margin now', num: true, format: (v) => pct(v) },
           { key: 'suggested', label: 'Suggested', num: true, format: (v) => $(v) },
           { key: 'increase', label: 'Increase', num: true, format: (v, r) => `+${$(v)} (${pct((v / r.fee) * 100, 0)})` },
