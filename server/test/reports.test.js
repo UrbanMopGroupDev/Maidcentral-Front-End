@@ -285,3 +285,24 @@ test('monthly churn: left ÷ customers at the start, with returning customers an
   assert.deepEqual([b.churn.average, b.churn.averageNotBack, b.churn.steps, b.churn.last.label, b.churn.last.churn], [18.2, 9.1, 3, 'Sep', 0]);
   assert.deepEqual([b.returning, b.brandNew, b.cameBack], [1, 2, 1]);
 });
+
+test('months before MaidCentral has data are not problems; later unreadable months are', async () => {
+  let n = 0;
+  const mc = {
+    async getPage(path, q) {
+      assert.equal(path, '/Report/GrossProfitByServiceSet');
+      n += 1;
+      const [m, , y] = q.End.split('/').map(Number);
+      if (y < 2026 || (y === 2026 && m < 9)) return '<p>No data</p>';
+      if (y === 2026 && m === 10) return '<p>Oops</p>';
+      return P.serviceSetsPage([{ id: 1, customer: 'Example, Ada', source: 'Google', startDate: '2026-01-01', zone: 'north', teams: 'Blue', lastRateChangeDays: 10, rateDate: '2026-11-01', fee: 200, allowedHours: 4, frequency: 'Every Two Weeks', complete: 2, closed: 0, revenue: 400, laborHours: 8 }]);
+    },
+    async getJson() {
+      throw new Error('not used');
+    },
+  };
+  const r = await reportSection(mc, 'recurring', { by: 'month', span: 12 });
+  assert.ok(n >= 12);
+  assert.deepEqual(r.problems.filter((p) => /Gross Profit/.test(p.report)).map((p) => p.report), ['Gross Profit by Service Set (5 weeks to 2026-10-31)'], 'only the unreadable month after the data starts');
+  assert.equal(r.points[0].date, '2026-09-30', 'counted from the first month with visits');
+});

@@ -1063,8 +1063,16 @@ export async function reportSection(mc, section, q = {}) {
       ? weekPointsLoaded(span)
       : (async () => {
         const points = basePoints(monthBlocks(today, span), today);
-        const windows = await Promise.all(points.map((p) => t(`Gross Profit by Service Set (5 weeks to ${p.date})`, R.serviceSets(mc, addDays(p.date, -(BASE_WINDOW - 1)), p.date))));
-        return points.map((p, i) => (windows[i] ? { ...p, members: recurringMembers(windows[i].sets) } : null)).filter(Boolean);
+        // Months before the business used MaidCentral can't be read: that's no data, not a problem.
+        const windows = await Promise.all(points.map((p) => R.serviceSets(mc, addDays(p.date, -(BASE_WINDOW - 1)), p.date).then((v) => ({ v }), (e) => {
+          if (e?.code === 'expired' || e?.code === 'blocked') throw e;
+          return { e };
+        })));
+        const firstOk = windows.findIndex((w) => w.v?.sets?.length);
+        windows.forEach((w, i) => {
+          if (w.e && (firstOk < 0 || i > firstOk)) problems.push({ report: `Gross Profit by Service Set (5 weeks to ${points[i].date})`, message: w.e.message });
+        });
+        return points.map((p, i) => (windows[i].v ? { ...p, members: recurringMembers(windows[i].v.sets) } : null)).filter(Boolean);
       })();
     const [points, cancels] = await Promise.all([pointsP, t('Cancelled Service', R.cancellations(mc, addDays(today, by === 'week' ? -7 * (span + 6) : -31 * (span + 2)), today))]);
     while (points.length > 1 && !points[0].members.size) points.shift(); // before MaidCentral had any
