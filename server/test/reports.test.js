@@ -5,7 +5,7 @@ import * as P from './fixtures/mc-pages.js';
 import {
   previousPeriod, monthBlocks, periodOf, assumptionsOf, grossMargin, marginGap, jobsSummary, staffSummary, tenureOf, cancellationSummary,
   recurringBook, setEconomics, turnoverSummary, capacitySummary, buildOverview, buildCustomers, buildSales, buildCleaners, buildQuality, buildProfit,
-  reportSection, DEFAULT_ASSUMPTIONS, recurringMembers, basePoints, baseTrend, baseSummary,
+  reportSection, DEFAULT_ASSUMPTIONS, recurringMembers, basePoints, baseTrend, baseSummary, weekPoints, uniqueSets, buildRecurring,
 } from '../src/reports.js';
 
 const TODAY = '2026-12-02';
@@ -251,4 +251,31 @@ test('the recurring base at each month end: who joined, who left, and changes fo
 test('month ends counted on, and this month up to yesterday', () => {
   assert.deepEqual(basePoints(monthBlocks('2026-12-02', 3), '2026-12-02').map((p) => [p.label, p.date]), [['End of Sep 2026', '2026-09-30'], ['End of Oct 2026', '2026-10-31'], ['End of Nov 2026', '2026-11-30'], ['Now (Dec 1)', '2026-12-01']], 'starting from the month end before the first month');
   assert.deepEqual(basePoints(monthBlocks('2026-12-01', 2), '2026-12-01').map((p) => p.date), ['2026-10-31', '2026-11-30'], 'on the 1st, "now" is the month end already counted');
+});
+
+test('week ends (Saturdays) for the weekly count, and the same service set counted once across weeks', () => {
+  const w = weekPoints('2026-12-02', 2);
+  assert.deepEqual(w.map((p) => [p.label, p.date, p.weekStart]), [['Week to Nov 14', '2026-11-14', '2026-11-08'], ['Week to Nov 21', '2026-11-21', '2026-11-15'], ['Week to Nov 28', '2026-11-28', '2026-11-22'], ['Now (Dec 1)', '2026-12-01', '2026-11-29']]);
+  assert.equal(weekPoints('2026-11-29', 1).at(-1).date, '2026-11-28', 'on a Sunday the last week end is yesterday: no separate "now"');
+  const sets = uniqueSets([{ serviceSetId: '1', customer: 'Example, Ada', frequency: 'Every Two Weeks', fee: 200 }, { serviceSetId: '1', customer: 'Example, Ada', frequency: 'Every Two Weeks', fee: 200 }, { serviceSetId: '2', customer: 'Example, Ada', frequency: 'Every Four Weeks', fee: 150 }]);
+  assert.equal(sets.length, 2);
+  const m = recurringMembers(sets);
+  assert.deepEqual([m.size, m.get('ada example').sets, m.get('ada example').weekly], [1, 2, 137.5], 'one unique customer with two recurring services');
+});
+
+test('unique recurring customers over time: highest, lowest, frequency mix', () => {
+  const set = (customer, frequency, fee) => ({ customer, frequency, fee });
+  const p = (label, date, list) => ({ label, date, at: `at ${label}`, since: label, members: recurringMembers(list) });
+  const r = buildRecurring({ points: [
+    p('Jan', '2026-01-31', []),
+    p('Feb', '2026-02-28', [set('Ada Example', 'Every Two Weeks', 200), set('Bo Example', 'Every Four Weeks', 280)]),
+    p('Mar', '2026-03-31', [set('Ada Example', 'Every Two Weeks', 200), set('Bo Example', 'Every Four Weeks', 280), set('Cy Example', 'Every Four Weeks', 180)]),
+    p('Apr', '2026-04-30', [set('Bo Example', 'Every Four Weeks', 280), set('Cy Example', 'Every Four Weeks', 180)]),
+  ].slice(1) }, { by: 'month' });
+  assert.deepEqual(r.points.map((x) => [x.label, x.customers, x.joined ?? null, x.left ?? null]), [['Feb', 2, null, null], ['Mar', 3, 1, 0], ['Apr', 2, 0, 1]]);
+  assert.deepEqual([r.peak.label, r.peak.customers, r.low.label], ['Mar', 3, 'Feb']);
+  assert.deepEqual(r.frequencies, ['Every Two Weeks', 'Every Four Weeks']);
+  assert.deepEqual(r.points.at(-1).frequencies, { 'Every Two Weeks': 0, 'Every Four Weeks': 2 });
+  assert.deepEqual(r.summary.months.at(-1).frequencies, r.points.at(-1).frequencies, 'the table rows carry the frequency mix');
+  assert.match(r.insights.map((i) => i.text).join(' '), /every two weeks -1 \(1 → 0\), every four weeks \+1 \(1 → 2\)/);
 });

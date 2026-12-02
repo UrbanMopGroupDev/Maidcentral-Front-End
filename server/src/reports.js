@@ -370,14 +370,38 @@ export function basePoints(blocks, today) {
     const start = addDays(blocks[0].from, -1);
     const d = new Date(`${start}T00:00:00Z`);
     const month = `${d.toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' })} ${d.getUTCFullYear()}`;
-    out.push({ label: `End of ${month}`, month, date: start, partial: false });
+    out.push(monthPoint(month, start, false));
   }
   for (const b of blocks) {
     const date = b.partial ? yesterday : b.to;
     if (out.length && date <= out[out.length - 1].date) continue;
-    out.push({ label: b.partial ? `Now (${b.label.split(' ')[0]} ${Number(date.slice(8))})` : `End of ${b.label}`, month: b.label, date, partial: b.partial });
+    out.push(b.partial ? { label: `Now (${b.label.split(' ')[0]} ${Number(date.slice(8))})`, month: b.label, date, partial: true, tick: 'Now', at: 'now', since: 'now' } : monthPoint(b.label, date, false));
   }
   return out;
+}
+const monthPoint = (month, date, partial) => ({ label: `End of ${month}`, month, date, partial, tick: month.split(' ')[0], at: `at the end of ${month}`, since: `end of ${month}` });
+
+// Week ends (Saturdays: MaidCentral's weeks run Sunday to Saturday) for the last n weeks, the
+// week before them (so the first week's joins and leaves show), and yesterday for this week.
+export function weekPoints(today, n) {
+  const yesterday = addDays(today, -1);
+  const lastSaturday = addDays(today, -(new Date(`${today}T00:00:00Z`).getUTCDay() + 1));
+  const md = (d) => `${Number(d.slice(5, 7))}/${Number(d.slice(8))}`;
+  const name = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const out = [];
+  for (let k = n; k >= 0; k--) {
+    const end = addDays(lastSaturday, -7 * k);
+    out.push({ label: `Week to ${name(end)}`, date: end, weekStart: addDays(end, -6), partial: false, tick: md(end), at: `in the week to ${name(end)}`, since: name(end) });
+  }
+  if (yesterday > lastSaturday) out.push({ label: `Now (${name(yesterday)})`, date: yesterday, weekStart: addDays(lastSaturday, 1), partial: true, tick: 'Now', at: 'now', since: 'now' });
+  return out;
+}
+
+// The same service set read in several windows counts once.
+export function uniqueSets(sets) {
+  const m = new Map();
+  for (const s of sets || []) m.set(s.serviceSetId || `${R.personKey(s.customer)}|${s.frequency}|${s.fee}|${s.home || ''}`, s);
+  return [...m.values()];
 }
 
 // Base counts and the change between one count and the next. points: [{ label, date, members }]
@@ -388,7 +412,7 @@ export function baseTrend(points) {
     const members = [...p.members.values()];
     const weekly = sum(members, (x) => x.weekly);
     const byFrequency = countBy(members, (x) => [x.frequency]).map(({ key, count }) => ({ frequency: key, customers: count }));
-    const row = { label: p.label, month: p.month, date: p.date, partial: p.partial, customers: p.members.size, weekly: r2(weekly), monthly: r2((weekly * 52) / 12), averageWeekly: members.length ? r2(weekly / members.length) : null, byFrequency };
+    const row = { label: p.label, month: p.month, tick: p.tick, at: p.at, since: p.since, date: p.date, partial: p.partial, customers: p.members.size, sets: sum(members, (x) => x.sets), weekly: r2(weekly), monthly: r2((weekly * 52) / 12), averageWeekly: members.length ? r2(weekly / members.length) : null, byFrequency };
     if (prev) {
       const joined = [...p.members.keys()].filter((k) => !prev.members.has(k));
       const left = [...prev.members.keys()].filter((k) => !p.members.has(k));
@@ -428,8 +452,8 @@ export function baseSummary(trend, { members = null, cancellations = [] } = {}) 
   const steps = rows.slice(1);
   if (!steps.length) return { first, last, months: rows };
   return {
-    first: { label: first.label, month: first.month, date: first.date, customers: first.customers, weekly: first.weekly, monthly: first.monthly },
-    last: { label: last.label, date: last.date, customers: last.customers, weekly: last.weekly, monthly: last.monthly },
+    first: { label: first.label, month: first.month, at: first.at, since: first.since, date: first.date, customers: first.customers, sets: first.sets, weekly: first.weekly, monthly: first.monthly },
+    last: { label: last.label, at: last.at, date: last.date, customers: last.customers, sets: last.sets, weekly: last.weekly, monthly: last.monthly },
     change: last.customers - first.customers,
     changeShare: pct(last.customers - first.customers, first.customers),
     weeklyChange: r2(last.weekly - first.weekly),
@@ -461,11 +485,44 @@ function baseInsights(b) {
   const grew = b.change > 0;
   out.push({
     tone: b.change > 0 ? 'good' : b.change < 0 ? 'bad' : 'info',
-    tab: 'customers',
-    text: `The recurring customer base ${b.change === 0 ? 'held steady' : grew ? 'grew' : 'shrank'}: ${b.first.customers} recurring customers at the end of ${b.first.month}, ${b.last.customers} now (${b.change > 0 ? '+' : ''}${b.change}, ${b.changeShare > 0 ? '+' : ''}${b.changeShare}%). Their weekly value went from ${money(b.first.weekly)} to ${money(b.last.weekly)} (${b.weeklyChange >= 0 ? '+' : '−'}${money(b.weeklyChange)} a week, about ${b.weeklyChange >= 0 ? '+' : '−'}${money((b.weeklyChange * 52) / 12)} a month).`,
+    tab: 'recurring',
+    text: `The recurring customer base ${b.change === 0 ? 'held steady' : grew ? 'grew' : 'shrank'}: ${b.first.customers} unique recurring customers ${b.first.at}, ${b.last.customers} now (${b.change > 0 ? '+' : ''}${b.change}, ${b.changeShare > 0 ? '+' : ''}${b.changeShare}%). Their weekly value went from ${money(b.first.weekly)} to ${money(b.last.weekly)} (${b.weeklyChange >= 0 ? '+' : '−'}${money(b.weeklyChange)} a week, about ${b.weeklyChange >= 0 ? '+' : '−'}${money((b.weeklyChange * 52) / 12)} a month).`,
   });
-  out.push({ tone: 'info', tab: 'customers', text: `You are gaining as well as losing: ${b.joined} recurring customers joined and ${b.left} left since the end of ${b.first.month} (about ${b.averageJoined} joined and ${b.averageLeft} left a month). New ones brought +${money(b.weeklyJoined)} a week, the ones who left took −${money(b.weeklyLeft)}, and price and frequency changes for those who stayed ${b.weeklyChanged >= 0 ? 'added' : 'took'} ${money(b.weeklyChanged)} a week.` });
-  if (b.cancelledButStayed?.stillCustomers) out.push({ tone: 'info', tab: 'customers', text: `${b.cancelledButStayed.stillCustomers} of the ${b.cancelledButStayed.cancellations} recurring cancellations since the end of ${b.first.month} (up to 5 weeks ago) were customers who are still recurring today: they changed their service (frequency, home or price) rather than leaving.` });
+  if (b.joined || b.left) out.push({ tone: 'info', tab: 'recurring', text: `${b.joined && b.left ? 'You are gaining as well as losing: ' : ''}${b.joined} recurring customers joined and ${b.left} left since ${b.first.since} (about ${b.averageJoined} joined and ${b.averageLeft} left a ${b.unit || 'month'}). New ones brought +${money(b.weeklyJoined)} a week, the ones who left took −${money(b.weeklyLeft)}, and price and frequency changes for those who stayed ${b.weeklyChanged >= 0 ? 'added' : 'took'} ${money(b.weeklyChanged)} a week.` });
+  if (b.cancelledButStayed?.stillCustomers) out.push({ tone: 'info', tab: 'recurring', text: `${b.cancelledButStayed.stillCustomers} of the ${b.cancelledButStayed.cancellations} recurring cancellations since ${b.first.since} (up to 5 weeks ago) were customers who are still recurring today: they changed their service (frequency, home or price) rather than leaving.` });
+  return out;
+}
+
+// Unique recurring customers over time (month ends or week ends), the change between counts,
+// the frequency mix, and the highest and lowest counts.
+export function buildRecurring(d, { by }) {
+  const trend = d.points?.length ? baseTrend(d.points) : [];
+  const unit = by === 'week' ? 'week' : 'month';
+  const b = trend.length ? baseSummary(trend, { members: d.points[d.points.length - 1].members, cancellations: d.cancels?.list || [] }) : null;
+  const rows = b?.months || [];
+  const peak = rows.reduce((m, r) => (!m || r.customers > m.customers ? r : m), null);
+  const low = rows.reduce((m, r) => (!m || r.customers < m.customers ? r : m), null);
+  const frequencies = [...new Set(rows.flatMap((r) => r.byFrequency.map((f) => f.frequency)))].sort((a, c) => (R.intervalOf(a) || 99) - (R.intervalOf(c) || 99));
+  const freqOf = (r, f) => r.byFrequency.find((x) => x.frequency === f)?.customers || 0;
+  const points = rows.map((r) => ({ ...r, frequencies: Object.fromEntries(frequencies.map((f) => [f, freqOf(r, f)])) }));
+  const out = {
+    by: unit,
+    summary: b && { ...b, unit, months: points },
+    points,
+    frequencies,
+    peak: peak && { label: peak.label, customers: peak.customers, date: peak.date },
+    low: low && { label: low.label, customers: low.customers, date: low.date },
+    firstData: rows[0]?.date || null,
+  };
+  const ins = baseInsights(out.summary);
+  if (peak && rows.length > 2 && peak.customers !== low.customers && peak !== rows[rows.length - 1]) ins.push({ tone: 'info', text: `The most was ${peak.customers} ${peak.at}; the fewest ${low.customers} ${low.at}.` });
+  if (rows.length > 1) {
+    const f = rows[0];
+    const l = rows[rows.length - 1];
+    const moves = frequencies.map((q) => [q, freqOf(l, q) - freqOf(f, q)]).filter(([, n]) => n).sort((a, c) => a[1] - c[1]);
+    if (moves.length) ins.push({ tone: 'info', text: `By frequency since ${f.since}: ${moves.map(([q, n]) => `${q.toLowerCase()} ${n > 0 ? '+' : ''}${n} (${freqOf(f, q)} → ${freqOf(l, q)})`).join(', ')}.` });
+  }
+  out.insights = ins;
   return out;
 }
 
@@ -960,7 +1017,7 @@ function qualityInsights(o) {
 
 // ---------- Loading a section ----------
 
-export const SECTIONS = ['overview', 'money', 'profit', 'sales', 'customers', 'cleaners', 'quality'];
+export const SECTIONS = ['overview', 'recurring', 'money', 'profit', 'sales', 'customers', 'cleaners', 'quality'];
 
 // One report that couldn't be read doesn't stop the others: it's listed in `problems`.
 async function attempt(problems, label, p) {
@@ -996,8 +1053,34 @@ export async function reportSection(mc, section, q = {}) {
     while (usable.length > 1 && !usable[0].members.size) usable.shift(); // before MaidCentral had any
     return usable;
   };
+  // Unique recurring customers at week ends: 5 one-week windows combined per count.
+  const weekPointsLoaded = async (n) => {
+    const points = weekPoints(today, n);
+    const weeks = [];
+    for (let w = addDays(points[0].weekStart, -28); w <= yesterday; w = addDays(w, 7)) weeks.push({ from: w, to: addDays(w, 6) < yesterday ? addDays(w, 6) : yesterday });
+    const windows = await Promise.all(weeks.map((w) => t(`Gross Profit by Service Set (week of ${w.from})`, R.serviceSets(mc, w.from, w.to))));
+    return points
+      .map((p) => {
+        const inside = weeks.map((w, i) => (w.from >= addDays(p.date, -(BASE_WINDOW - 1)) && w.from <= p.date ? windows[i] : undefined)).filter((x) => x !== undefined);
+        return inside.every(Boolean) ? { ...p, members: recurringMembers(uniqueSets(inside.flatMap((x) => x.sets))) } : null;
+      })
+      .filter(Boolean);
+  };
   let body;
-  if (section === 'overview') {
+  if (section === 'recurring') {
+    const by = q.by === 'week' ? 'week' : 'month';
+    const span = by === 'week' ? ([13, 26, 52].includes(Number(q.span)) ? Number(q.span) : 26) : ([12, 24, 36].includes(Number(q.span)) ? Number(q.span) : 12);
+    const pointsP = by === 'week'
+      ? weekPointsLoaded(span)
+      : (async () => {
+        const points = basePoints(monthBlocks(today, span), today);
+        const windows = await Promise.all(points.map((p) => t(`Gross Profit by Service Set (5 weeks to ${p.date})`, R.serviceSets(mc, addDays(p.date, -(BASE_WINDOW - 1)), p.date))));
+        return points.map((p, i) => (windows[i] ? { ...p, members: recurringMembers(windows[i].sets) } : null)).filter(Boolean);
+      })();
+    const [points, cancels] = await Promise.all([pointsP, t('Cancelled Service', R.cancellations(mc, addDays(today, by === 'week' ? -7 * (span + 6) : -31 * (span + 2)), today))]);
+    while (points.length > 1 && !points[0].members.size) points.shift(); // before MaidCentral had any
+    body = { ...buildRecurring({ points, cancels }, { by }), span };
+  } else if (section === 'overview') {
     const [jobs, staff, staffPrev, sales, salesPrev, cancels, cancelsNow, future, turnover, scores, plan, points] = await Promise.all([
       t('Job Count Status by Date', R.jobDays(mc, minDate(Q.from, P.from), P.to)),
       t('Employee Stats', R.cleanerStats(mc, P.from, P.to)),

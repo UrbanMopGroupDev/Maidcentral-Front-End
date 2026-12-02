@@ -66,7 +66,7 @@ export function Insights({ items, onTab, title = 'What stands out' }) {
     </Card>
   );
 }
-export const TAB_NAMES = { overview: 'Overview', money: 'Money', profit: 'Profit & pricing', sales: 'Sales', customers: 'Customers', cleaners: 'Cleaners', quality: 'Quality', explain: "How it's worked out" };
+export const TAB_NAMES = { overview: 'Overview', recurring: 'Recurring customers', money: 'Money', profit: 'Profit & pricing', sales: 'Sales', customers: 'Customers', cleaners: 'Cleaners', quality: 'Quality', explain: "How it's worked out" };
 
 export function SectionTitle({ children, help }) {
   return <h3 className="section-title">{children}{help && <Help wide>{help}</Help>}</h3>;

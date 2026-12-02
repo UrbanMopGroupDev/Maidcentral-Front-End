@@ -26,6 +26,7 @@ import { parseTokens } from './placement/tokens.js';
 import { createHubUser } from './placement/hub-user.js';
 import { createPlacement } from './placement/service.js';
 import { createPlacementRouter } from './placement/api.js';
+import { scheduleReportSelfCheck } from './report-selfcheck.js';
 import { MemoryPlacementStore, PgPlacementStore } from './placement/store.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -86,6 +87,7 @@ if (tokens.length) {
 }
 await hubUser.init().catch((e) => console.warn('placement: Hub user:', e.message));
 hubUser.start();
+scheduleReportSelfCheck({ hubUser });
 
 const staticDir = path.join(HERE, '..', '..', 'web', 'dist');
 const app = createApp({

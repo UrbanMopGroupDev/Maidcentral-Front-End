@@ -5,6 +5,7 @@ import Icon from './Icon.jsx';
 import { PageHeader, Tabs, ErrorNote, Card } from './ui.jsx';
 import { TAB_NAMES, fmtDay } from './reports/ui.jsx';
 import Overview from './reports/Overview.jsx';
+import Recurring from './reports/Recurring.jsx';
 import Money from './reports/Money.jsx';
 import Profit from './reports/Profit.jsx';
 import Sales from './reports/Sales.jsx';
@@ -27,8 +28,8 @@ const loadAssumptions = () => {
     return DEFAULTS;
   }
 };
-const TABS = ['overview', 'money', 'profit', 'sales', 'customers', 'cleaners', 'quality', 'explain'];
-const VIEWS = { overview: Overview, money: Money, profit: Profit, sales: Sales, customers: Customers, cleaners: Cleaners, quality: Quality };
+const TABS = ['overview', 'recurring', 'money', 'profit', 'sales', 'customers', 'cleaners', 'quality', 'explain'];
+const VIEWS = { overview: Overview, recurring: Recurring, money: Money, profit: Profit, sales: Sales, customers: Customers, cleaners: Cleaners, quality: Quality };
 
 const iso = (d) => d.toISOString().slice(0, 10);
 const addDays = (s, n) => iso(new Date(Date.parse(`${s}T00:00:00Z`) + n * 86_400_000));
@@ -56,6 +57,7 @@ export default function Reports({ onError }) {
   const [pick, setPick] = useState(Number(today.slice(8)) <= 7 ? 'last-month' : 'month');
   const [custom, setCustom] = useState({ from: P[1][2], to: P[1][3] });
   const [months, setMonths] = useState('6');
+  const [rec, setRec] = useState({ by: 'month', span: '12' }); // the Recurring customers tab's own view
   const [A, setA] = useState(loadAssumptions);
   const [sentA, setSentA] = useState(A); // sent to the server a moment after typing stops
   const [showCosts, setShowCosts] = useState(false);
@@ -77,7 +79,7 @@ export default function Reports({ onError }) {
     return () => clearTimeout(t);
   }, [A]);
   const section = tab === 'explain' ? null : tab;
-  const q = { from: period.from, to: period.to, months, ...sentA };
+  const q = section === 'recurring' ? { by: rec.by, span: rec.span } : { from: period.from, to: period.to, months, ...sentA };
   const r = useLoad(() => (section ? api.reportSection(section, q) : Promise.resolve(null)), `${section}|${JSON.stringify(q)}`, onError);
   const d = r.data?.section === section ? r.data : null;
   useEffect(() => {
@@ -101,7 +103,7 @@ export default function Reports({ onError }) {
         subtitle="Your numbers from MaidCentral's own reports, compared with the period before, with what stands out."
         actions={<button className="btn ghost" onClick={() => setShowCosts(!showCosts)}><Icon name="money" size={15} /> Cost assumptions</button>}
       />
-      <div className="toolbar kpi-toolbar">
+      {tab !== 'recurring' && tab !== 'explain' && <div className="toolbar kpi-toolbar">
         <div className="chips">
           {P.map(([k, label]) => <button key={k} className={pick === k ? 'chip on' : 'chip'} onClick={() => setPick(k)}>{label}</button>)}
           <button className={pick === 'custom' ? 'chip on' : 'chip'} onClick={() => setPick('custom')}>Custom</button>
@@ -115,7 +117,7 @@ export default function Reports({ onError }) {
         <label className="inline-field">Month by month
           <select value={months} onChange={(e) => setMonths(e.target.value)}><option value="6">6 months</option><option value="12">12 months</option></select>
         </label>
-      </div>
+      </div>}
       {showCosts && (
         <Card title="Cost assumptions" actions={<button className="btn ghost sm" onClick={() => setA(DEFAULTS)}>Reset</button>}>
           <div className="kpi-costs">
@@ -139,16 +141,16 @@ export default function Reports({ onError }) {
       )}
       {d && (
         <div className={dim ? 'rp-dim' : ''}>
-          <p className="muted small kpi-period">
+          {section !== 'recurring' && <p className="muted small kpi-period">
             <b>{fmtDay(d.period.from)} – {fmtDay(d.period.to)}</b> ({d.period.days} day{d.period.days === 1 ? '' : 's'}{d.period.includesToday ? ', today so far' : d.period.requestedTo > d.period.to ? ', up to yesterday' : ''}) compared with {fmtDay(d.previous.from)} – {fmtDay(d.previous.to)}.
             {dim ? ' Updating…' : ''}
-          </p>
+          </p>}
           {d.problems?.length > 0 && (
             <div className="error-note">
               <Icon name="alert" size={16} /> Some of MaidCentral's reports couldn't be read, so parts of this page are missing: {d.problems.map((p) => `${p.report} (${p.message})`).join('; ')}
             </div>
           )}
-          <View d={d} A={d.assumptions} onTab={setTab} />
+          <View d={d} A={d.assumptions} onTab={setTab} rec={rec} setRec={setRec} />
         </div>
       )}
       {tab === 'explain' && <Explain data={checked.data?.checked?.length ? checked.data : lastData} A={{ ...DEFAULTS, ...sentA }} />}

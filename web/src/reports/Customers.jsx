@@ -2,9 +2,9 @@
 // customers stay, where customers come from, and the top customers.
 import { Kpi, Kpis, Insights, SectionTitle, BarChart, Charts, Table, HBars, $, pct, num, fmtDate } from './ui.jsx';
 import { Card } from '../ui.jsx';
-import RecurringBase from './Base.jsx';
+import { RecurringSummary } from './Base.jsx';
 
-export default function Customers({ d }) {
+export default function Customers({ d, onTab }) {
   const c = d.cancellations.now;
   const cb = d.cancellations.before;
   const n = d.newCustomers.now;
@@ -12,7 +12,7 @@ export default function Customers({ d }) {
   const months = d.months || [];
   return (
     <>
-      <RecurringBase b={d.recurringBase} />
+      <RecurringSummary b={d.recurringBase} onOpen={() => onTab('recurring')} />
       <Insights items={d.insights} />
       <SectionTitle>In this period</SectionTitle>
       <Kpis>
