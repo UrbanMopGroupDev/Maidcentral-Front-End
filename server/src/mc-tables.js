@@ -4,7 +4,7 @@
 // read by column names, not positions, and keeps working if MaidCentral adds a column.
 import { parse } from 'node-html-parser';
 
-const clean = (s) => String(s ?? '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+export const clean = (s) => String(s ?? '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
 const isCell = (n) => n.tagName === 'TD' || n.tagName === 'TH';
 const span = (el, name) => Math.max(1, Math.min(200, parseInt(el.getAttribute(name) || '1', 10) || 1));
 

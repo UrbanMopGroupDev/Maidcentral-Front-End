@@ -27,7 +27,7 @@ import { forget, FRESH } from './cache.js';
 import { routingStatus } from './routing.js';
 import { searchAddress } from './geo.js';
 import { doubleBookings } from './conflicts.js';
-import { reports, reportsStatus } from './reports.js';
+import { reportSection, reportsStatus } from './reports.js';
 
 const IDLE_MS = 12 * 60 * 60 * 1000; // MaidCentral's own sign-in lasts 12 hours from last use
 const CODE_MS = 10 * 60 * 1000; // waiting for a 2FA code
@@ -261,8 +261,8 @@ export function createApp({ portalUrl, allowedEmails = [], secureCookies = true,
   api.get('/reschedule/day', handle((req) => rescheduleDay(req.mc, req.query)));
   api.get('/prices/check', handle((req) => priceCheck(req.mc, req.query)));
   api.get('/scorecards', handle((req) => scorecards(req.mc, req.query)));
-  api.get('/reports', handle((req) => reports(req.mc, req.query)));
   api.get('/reports/status', handle(async (req) => ({ progress: reportsStatus(req.mc) })));
+  api.get('/reports/:section', handle((req) => reportSection(req.mc, req.params.section, req.query)));
   // Refresh: forget every copy kept for this person, so all screens read MaidCentral again.
   api.post('/refresh', sameOrigin, handle(async (req) => {
     forget(req.mc);

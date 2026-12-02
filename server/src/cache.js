@@ -85,4 +85,7 @@ export const FRESH = {
   locations: 10 * 60_000, // customer homes and areas (a home moved in MaidCentral shows within 10 min)
   farAhead: 30 * 60_000, // bookings more than 4 weeks out (only checked for later clashes)
   reference: 60 * 60_000, // customer locations, areas, frequency legend
+  reportNow: 10 * 60_000, // MaidCentral's own reports for periods that include today
+  reportPast: 6 * 60 * 60_000, // ...for periods already over (they don't change)
+  customerBase: 30 * 60_000, // Customer Stats: every customer's revenue and next cleaning
 };

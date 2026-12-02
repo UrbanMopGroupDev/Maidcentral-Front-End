@@ -171,6 +171,17 @@ export class McSession {
     return res.text;
   }
 
+  // A whole report page, as a browser opens it (no XHR header: some reports only render
+  // their tables for a page load). Same read-only guard and expiry handling.
+  async getPage(pathname, query = {}) {
+    const url = new URL(pathname, this.origin);
+    for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
+    const res = await this.request('GET', url.href);
+    this.checkSignedIn(res);
+    if (res.status >= 400) throw new McError('upstream', `MaidCentral answered ${res.status}`);
+    return res.text;
+  }
+
   // An HTML snippet loaded by POST (reviewed reads only, e.g. /Employee/Stats).
   async postFormHtml(pathname, fields) {
     const res = await this.request('POST', new URL(pathname, this.origin).href, {

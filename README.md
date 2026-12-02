@@ -151,16 +151,46 @@ browser ── /auth/*, /api/* ──> server (Express) ── your MaidCentral 
     minutes before the next, and every suggested time (Place a customer, Reschedule,
     Call-outs, Optimization) allows the drive or 15 minutes, whichever is longer. The
     "No time to drive" check uses the same rule.
-  - Reports & KPIs (`server/src/reports.js`, page `/reports`, `/api/reports`): revenue,
-    gross margin, revenue per cleaner-hour, utilization, recurring customers (active, new,
-    stopped, churn, at risk now), cleaners (worked, started, left, turnover), skipped visits,
-    scorecard average and revenue booked for the next 4 weeks, for a period compared with the
-    one before (a month with the month before), and month by month (6 or 12 months). From
-    the Dispatch Board (prices, statuses, allowed hours), the schedule's shifts (scheduled
-    cleaner-hours), the employee list and scorecards. Costs (labour per scheduled hour,
-    payroll on-cost, supplies and fees as % of revenue, target margin) are the office's own
-    assumptions, kept in the browser; MaidCentral's payroll isn't read. Every formula is
-    written out on the page (How it's worked out), and every list exports to CSV.
+  - Reports (`server/src/reports.js`, `server/src/mc-reports.js`, page `/reports`,
+    `/api/reports/:section`): the business's numbers built on MaidCentral's own reports,
+    arranged by the question they answer, for a period compared with the one before (a month
+    with the month before) and month by month (6 or 12 months), with plain findings ("What
+    stands out"), sortable lists and CSV downloads. Tabs:
+    - Overview: revenue, estimated gross margin, revenue per paid hour, time on jobs, what
+      skips and cancellations cost, booked for the next 7 days (vs a week ago), net recurring
+      change, lead-to-sale rate, cancellations, cleaner turnover, scorecards, open hours.
+    - Money: revenue, booked, skipped, cancelled, lock-outs, margin by month, day by day and
+      by weekday, recurring revenue gained and lost by week, the next 7 and 30 days.
+    - Profit & pricing: each service set's estimated margin (its usual labour hours per
+      clean, paid time between jobs shared out, the office's wage); a price review list
+      with the price that reaches the target margin; prices unchanged for 12+ months; cleans
+      that take longer than allowed; margin by frequency, zone, team and lead source.
+    - Sales: leads, quotes, sales, recurring sold and lost (weekly value), by lead source,
+      by person, by month, and the period's sales and losses.
+    - Customers: booked, new (first cleans), cancelled with reasons and how long they'd
+      been customers, at risk now (recurring, no next clean or a long gap), whether new
+      recurring customers stay, by lead source, top customers.
+    - Cleaners: each cleaner's days, lates, hours on jobs vs paid, revenue, scorecards and
+      what to look at; month by month; headcount, turnover and who stays after being hired.
+    - Quality: scorecards, consistency (usual team, usual time, arrival in the window,
+      cleaners per customer), skips, lock-outs, late days.
+    - How it's worked out: which MaidCentral report each number comes from, the formulas,
+      and when each report was last read.
+    MaidCentral reports read (GETs of the report pages, read by column name so added or moved
+    columns don't break them; `server/src/mc-tables.js` resolves merged header cells): Job
+    Count Status by Date, Revenue Past and Future, Revenue by Week, Revenue Production
+    Planning, Gross Profit by Service Set, Sales KPI (JSON), Cancelled Service, Customer
+    Stats, Consistency, Employee Stats (with people who left), Employee Turnover (and
+    Annual), First Time In Jobs, Scorecard Results. Where MaidCentral works a number out, its
+    figure is used. Reports for periods already over are kept for 6 hours, the rest for 10
+    minutes, at most 3 read at a time; a report that can't be read is listed and the rest
+    still show. Not used: Customer Income (it appears to count moved visits twice, so it runs
+    above the cleans done), Customer Retention (its results need a form
+    post; Customer Stats covers it), Spotlight (no goals set in MaidCentral), Employee
+    Productivity (Employee Stats includes it). Costs (wage per paid hour, payroll taxes and
+    benefits, supplies and fees as % of revenue, target margin, target revenue per paid
+    hour) are the office's own assumptions, kept in the browser and sent with each request;
+    MaidCentral's payroll isn't read.
   - Double bookings (`server/src/conflicts.js`, Openings › Double bookings tab,
     `/api/conflicts`): two real bookings on the same team whose times overlap, and
     back-to-back bookings with less time between them than the drive (road times). Read

@@ -1,208 +1,41 @@
-// Reports: the business's KPIs from MaidCentral, for a period compared with the one before
-// it, and month by month.
+// Reports: the business's numbers from MaidCentral's own reports (mc-reports.js), arranged by
+// the question they answer, for a period compared with the one before it and month by month.
 //
-// Sources (all reads, shared with the other screens):
-// - Dispatch Board (prices.js boardRows): every booking with its price (Bill Rate), allowed
-//   hours (cleaner-hours), frequency, team, customer and status. Revenue, visits, skips and
-//   cancellations, customers (new, active, churned) come from here.
-// - The schedule's shifts (planner.js dayShifts): who was scheduled each day and for how long.
-//   Scheduled cleaner-hours (the hours paid for) and cleaners (headcount, new, left).
-// - The employee list (employee.js): cleaners' names and hire dates.
-// - Scorecards (scorecards.js): the average score.
-// Money for costs (wages, supplies, card fees) is applied in the browser from the office's
-// own assumptions, like Optimization, so the server sends hours and revenue.
+//   overview   the headline numbers and what stands out
+//   money      revenue, what was lost to skips and cancellations, recurring revenue, outlook
+//   profit     gross margin and pricing per service set (price review list)
+//   sales      leads, quotes, sales and losses, by lead source and by person
+//   customers  new, cancelled (and why), at risk, recurring book, cohorts, top customers
+//   cleaners   productivity, attendance, scorecards per cleaner, headcount and turnover
+//   quality    scorecards, consistency (same team, same time, on time), skips and lock-outs
 //
-// Definitions (written out on the page too):
-// - Revenue: the price of visits done (Completed or Closed, dated before today). A visit
-//   billed hourly counts its rate x the team's hours (allowed hours / 2), marked estimated.
-// - Utilization: cleaner-hours of visits done (allowed hours) / scheduled cleaner-hours.
-// - A recurring customer is active on a date when they had a real visit within their
-//   lapse time before it: twice their interval plus a week (weekly 21 days, every 2 weeks
-//   35, every 4 weeks 63). They churn when that time runs out with nothing booked after.
-//   New: first real recurring visit, with none in the 120 days before.
-// - At risk (today): a recurring customer more than a week past their usual interval with
-//   nothing booked.
-// - Cleaners: headcount = anyone with a shift in the period. Left = their last shift is in
-//   the period, at least 3 weeks ago, and nothing scheduled since (or in the next 2 weeks).
-//   New = first shift in the period after 60 days with none.
-import { boardRows, isVisit, kindOf } from './prices.js';
-import { dayShifts } from './planner.js';
-import { cleanerDirectory } from './employee.js';
+// Where MaidCentral works a number out, its figure is used (revenue = its Closed/Completed
+// dollars; turnover = its rolling annual %). This module adds the comparisons, trends,
+// combinations (margin from paid hours, at-risk customers, cohort retention) and findings.
+// Costs (wage, payroll taxes, supplies and fees, target margin) are the office's own
+// assumptions, sent with each request; MaidCentral's payroll isn't read.
+import * as R from './mc-reports.js';
 import { scorecards } from './scorecards.js';
-import { mcDate, McError } from './mc.js';
 import { localToday } from './geo.js';
-import { keyed, FRESH } from './cache.js';
+import { McError } from './mc.js';
 
 const DAY = 86_400_000;
-const HOUR = 3_600_000;
-const iso = (ms) => new Date(ms).toISOString().slice(0, 10);
+const iso = (t) => new Date(t).toISOString().slice(0, 10);
 const ms = (d) => Date.parse(`${d}T00:00:00Z`);
-const addDays = (d, n) => iso(ms(d) + n * DAY);
+export const addDays = (d, n) => iso(ms(d) + n * DAY);
 const daysBetween = (a, b) => Math.round((ms(b) - ms(a)) / DAY);
-const norm = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
-const round = (n, d = 1) => (n == null || !Number.isFinite(n) ? null : Math.round(n * 10 ** d) / 10 ** d);
-const DONE = /complete|closed/i;
-const SKIP = /skip/i;
-const CANCEL = /cancel/i;
-const MOVED = /moved/i;
-const NEW_GAP = 120; // days with no visit before a "new" customer's first
-const LEFT_AFTER = 21; // days since a cleaner's last shift before they count as left
-const HIRE_GAP = 60; // days with no shift before a cleaner's first counts as new
+const r1 = (n) => (n == null || !Number.isFinite(n) ? null : Math.round(n * 10) / 10);
+const r2 = (n) => (n == null || !Number.isFinite(n) ? null : Math.round(n * 100) / 100);
+const pct = (a, b) => (b ? r1((a / b) * 100) : null);
+const sum = (list, f) => list.reduce((s, x) => s + (f(x) || 0), 0);
+const minDate = (...d) => d.filter(Boolean).sort()[0];
+const money = (n) => `$${Math.round(Math.abs(n)).toLocaleString('en-US')}`;
+const plural = (n, one, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+// "2026 Jan" (Employee Turnover) -> "Jan 2026".
+const monthLabel = (s) => String(s || '').replace(/^(\d{4})\s+(\w+)$/, '$2 $1');
+const teamsOf = (s) => String(s || '').split(/\s*,\s*/).map((t) => t.trim()).filter(Boolean);
 
-// Days between visits for a frequency name ("Every Two Weeks" -> 14); null for one-time.
-export function intervalOf(freq) {
-  const f = String(freq || '').toLowerCase();
-  if (kindOf(f) !== 'recurring') return null;
-  if (/every week|weekly/.test(f)) return 7;
-  if (/two weeks|2 weeks|bi-?weekly/.test(f)) return 14;
-  if (/three weeks|3 weeks/.test(f)) return 21;
-  if (/four weeks|4 weeks/.test(f)) return 28;
-  if (/month/.test(f)) return 30;
-  if (/six weeks|6 weeks/.test(f)) return 42;
-  if (/eight weeks|8 weeks/.test(f)) return 56;
-  return 28;
-}
-const lapseOf = (interval) => interval * 2 + 7;
-
-// The revenue of one Dispatch Board row (a visit done or booked).
-function revenueOf(r) {
-  if (/hour/i.test(r.billingType || '')) return { amount: (r.price || 0) * ((r.allowedHours || 0) / 2), estimated: true };
-  return { amount: r.price || 0, estimated: false };
-}
-
-// Customers: real visits per customer (name + address), recurring interval, first and last.
-export function customerHistory(rows) {
-  const by = new Map();
-  for (const r of rows) {
-    if (!r.date || !r.customer || !isVisit(r.status)) continue;
-    const k = `${norm(r.customer)}|${norm(r.address)}`;
-    if (!by.has(k)) by.set(k, { key: k, customer: r.customer, address: r.address || null, team: r.team || null, interval: null, frequency: null, dates: [] });
-    const c = by.get(k);
-    c.dates.push(r.date);
-    const iv = intervalOf(r.frequency);
-    if (iv && (c.interval == null || r.date >= (c.freqDate || ''))) Object.assign(c, { interval: iv, frequency: r.frequency, freqDate: r.date, team: r.team || c.team });
-  }
-  for (const c of by.values()) {
-    c.dates.sort();
-    c.first = c.dates[0];
-    c.last = c.dates[c.dates.length - 1];
-    c.recurring = c.interval != null;
-    c.lapse = c.recurring ? lapseOf(c.interval) : null;
-    delete c.freqDate;
-  }
-  return [...by.values()];
-}
-
-// Recurring customers active on a date: a real visit (on or before it) within their lapse time.
-function activeOn(customers, d) {
-  return customers.filter((c) => c.recurring && c.first <= d && c.dates.some((x) => x <= d && daysBetween(x, d) < c.lapse));
-}
-
-// One period's KPIs from the loaded data. Exported for tests.
-//   rows: Dispatch Board rows; shifts: [{ date, employeeId, teamId, hours, absent }]
-export function periodKpis({ rows, shifts, customers, from, to, today }) {
-  const end = to < today ? to : addDays(today, -1); // results up to yesterday
-  const inP = (d) => d >= from && d <= end;
-  const real = rows.filter((r) => r.date && inP(r.date) && !MOVED.test(r.status));
-  const done = real.filter((r) => DONE.test(r.status));
-  let revenue = 0;
-  let estimatedRevenue = 0;
-  let estimatedVisits = 0;
-  for (const r of done) {
-    const v = revenueOf(r);
-    revenue += v.amount;
-    if (v.estimated) (estimatedRevenue += v.amount), (estimatedVisits += 1);
-  }
-  const onsite = done.reduce((s, r) => s + (r.allowedHours || 0), 0);
-  const recurringRevenue = done.filter((r) => kindOf(r.frequency) === 'recurring').reduce((s, r) => s + revenueOf(r).amount, 0);
-  const skipped = real.filter((r) => SKIP.test(r.status)).length;
-  const cancelled = real.filter((r) => CANCEL.test(r.status)).length;
-  const scheduledVisits = real.filter((r) => isVisit(r.status) || SKIP.test(r.status) || CANCEL.test(r.status)).length;
-  // Hours scheduled (paid) and who worked.
-  const sh = shifts.filter((s) => inP(s.date) && !s.absent && s.hours > 0);
-  const scheduled = sh.reduce((s, x) => s + x.hours, 0);
-  const people = new Set(sh.map((s) => s.employeeId));
-  // Cleaners who left / started.
-  const byPerson = new Map();
-  for (const s of shifts) {
-    if (s.absent || !(s.hours > 0)) continue;
-    if (!byPerson.has(s.employeeId)) byPerson.set(s.employeeId, []);
-    byPerson.get(s.employeeId).push(s.date);
-  }
-  const left = [];
-  const started = [];
-  for (const [id, dates] of byPerson) {
-    dates.sort();
-    const last = dates[dates.length - 1];
-    if (inP(last) && daysBetween(last, today) >= LEFT_AFTER) left.push({ employeeId: id, lastShift: last });
-    // New: first shift in the period, none in the HIRE_GAP days before it (and the loaded
-    // shifts reach back that far, so "none" is known).
-    const firstIn = dates.find((d) => inP(d));
-    const known = daysBetween(shifts.minDate || from, firstIn || from) >= HIRE_GAP;
-    if (firstIn && known && !dates.some((d) => d < firstIn && daysBetween(d, firstIn) <= HIRE_GAP)) started.push({ employeeId: id, firstShift: firstIn });
-  }
-  // Customers.
-  const startActive = activeOn(customers, addDays(from, -1));
-  const endActive = activeOn(customers, end);
-  const churned = customers.filter((c) => c.recurring && (() => {
-    const at = addDays(c.last, c.lapse);
-    return at >= from && at <= end && at <= today;
-  })());
-  // New: a recurring customer whose first real visit is in the period, with the bookings
-  // loaded far enough back to know there was none in the NEW_GAP days before.
-  const fresh = customers.filter((c) => c.recurring && inP(c.first) && (!c.loadedFrom || daysBetween(c.loadedFrom, c.first) > NEW_GAP));
-  const oneTime = new Set(done.filter((r) => kindOf(r.frequency) !== 'recurring').map((r) => `${norm(r.customer)}|${norm(r.address)}`));
-  return {
-    from,
-    to: end,
-    days: daysBetween(from, end) + 1,
-    revenue: round(revenue, 2),
-    recurringRevenue: round(recurringRevenue, 2),
-    estimatedRevenue: round(estimatedRevenue, 2),
-    estimatedVisits,
-    visits: done.length,
-    averageTicket: done.length ? round(revenue / done.length, 2) : null,
-    onsiteHours: round(onsite),
-    scheduledHours: round(scheduled),
-    utilization: scheduled ? round((onsite / scheduled) * 100) : null,
-    revenuePerScheduledHour: scheduled ? round(revenue / scheduled, 2) : null,
-    revenuePerOnsiteHour: onsite ? round(revenue / onsite, 2) : null,
-    skipped,
-    cancelled,
-    scheduledVisits,
-    skipRate: scheduledVisits ? round((skipped / scheduledVisits) * 100) : null,
-    cancelRate: scheduledVisits ? round((cancelled / scheduledVisits) * 100) : null,
-    customersStart: startActive.length,
-    customersEnd: endActive.length,
-    newCustomers: fresh.length,
-    churnedCustomers: churned.length,
-    churnRate: startActive.length ? round((churned.length / startActive.length) * 100) : null,
-    oneTimeCustomers: oneTime.size,
-    cleaners: people.size,
-    cleanersLeft: left.length,
-    cleanersStarted: started.length,
-    cleanerTurnover: people.size ? round((left.length / people.size) * 100) : null,
-    lists: {
-      churned: churned.map((c) => ({ customer: c.customer, address: c.address, frequency: c.frequency, team: c.team, lastVisit: c.last })).sort((a, b) => b.lastVisit.localeCompare(a.lastVisit)),
-      new: fresh.map((c) => ({ customer: c.customer, address: c.address, frequency: c.frequency, team: c.team, firstVisit: c.first })).sort((a, b) => b.firstVisit.localeCompare(a.firstVisit)),
-      left,
-      started,
-    },
-    byTeam: [...done.reduce((m, r) => {
-      for (const t of String(r.team || 'No team').split(',').map((x) => x.trim()).filter(Boolean)) {
-        const x = m.get(t) || { team: t, revenue: 0, visits: 0, onsiteHours: 0 };
-        const share = 1 / String(r.team || 'x').split(',').filter(Boolean).length;
-        x.revenue += revenueOf(r).amount * share;
-        x.visits += share;
-        x.onsiteHours += (r.allowedHours || 0) * share;
-        m.set(t, x);
-      }
-      return m;
-    }, new Map()).values()]
-      .map((x) => ({ ...x, revenue: round(x.revenue, 2), visits: round(x.visits), onsiteHours: round(x.onsiteHours) }))
-      .sort((a, b) => b.revenue - a.revenue),
-  };
-}
+// ---------- Periods and assumptions ----------
 
 // The period to compare with. A period starting on the 1st of a month compares with the
 // same days of the month before (a whole month with the whole previous month; month to
@@ -238,123 +71,841 @@ export function monthBlocks(today, n) {
   return out;
 }
 
-// Customers at risk today: past their usual interval by more than a week, nothing booked.
-export function atRisk(customers, today) {
-  return customers
-    .filter((c) => c.recurring && c.last < today && daysBetween(c.last, today) > c.interval + 7 && daysBetween(c.last, today) < c.lapse)
-    .map((c) => ({ customer: c.customer, address: c.address, frequency: c.frequency, team: c.team, lastVisit: c.last, daysSince: daysBetween(c.last, today), lapsesOn: addDays(c.last, c.lapse) }))
-    .sort((a, b) => a.lapsesOn.localeCompare(b.lapsesOn));
+// The period asked for, up to yesterday (finished days, so a month so far compares fairly
+// with the same days last month). On a period's first day: today so far.
+export function periodOf(q, today) {
+  const ok = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || '') && !Number.isNaN(ms(d));
+  const from = ok(q.from) ? q.from : `${today.slice(0, 7)}-01`;
+  const requestedTo = ok(q.to) ? q.to : today;
+  if (requestedTo < from) throw new McError('input', 'Choose a period (from and to).');
+  if (from > today) throw new McError('input', 'Choose a period that has started.');
+  let to = requestedTo < today ? requestedTo : addDays(today, -1);
+  let includesToday = false;
+  if (to < from) (to = today), (includesToday = true);
+  if (daysBetween(from, to) > 400) throw new McError('input', 'Choose a period of up to a year.');
+  return { from, to, requestedTo, days: daysBetween(from, to) + 1, includesToday };
 }
 
-// ---------- Loading ----------
-
-const progress = new WeakMap();
-export function reportsStatus(mc) {
-  return progress.get(mc) || null;
+export const DEFAULT_ASSUMPTIONS = { labour: 24, onCost: 0, variable: 6, targetMargin: 40, targetRate: 50 };
+export function assumptionsOf(q = {}) {
+  const n = (k, min, max) => {
+    const x = Number(q[k]);
+    return q[k] !== undefined && q[k] !== '' && Number.isFinite(x) && x >= min && x <= max ? x : DEFAULT_ASSUMPTIONS[k];
+  };
+  return { labour: n('labour', 0, 500), onCost: n('onCost', 0, 200), variable: n('variable', 0, 90), targetMargin: n('targetMargin', 0, 95), targetRate: n('targetRate', 0, 2000) };
 }
-const cached = keyed({ max: 20 });
+const labourRate = (A) => A.labour * (1 + A.onCost / 100);
 
-async function shiftRows(mc, from, to, prog) {
-  const days = [];
-  for (let d = from; d <= to; d = addDays(d, 1)) days.push(d);
-  const out = [];
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: 10 }, async () => {
-      while (next < days.length) {
-        const d = days[next++];
-        const list = await dayShifts(mc, d);
-        for (const s of list || []) {
-          const a = mcDate(s.Start);
-          const b = mcDate(s.End);
-          out.push({ date: d, employeeId: s.EmployeeID, teamId: s.TeamID || 0, hours: a && b && b > a ? (b - a) / HOUR : 0, absent: Boolean(s.Absent) });
-        }
-        prog.done += 1;
-      }
-    }),
-  );
-  out.minDate = from;
+// Gross margin from revenue and paid hours with the office's assumptions.
+export function grossMargin(revenue, paidHours, A) {
+  if (revenue == null || paidHours == null) return null;
+  const labour = paidHours * labourRate(A);
+  const variable = revenue * (A.variable / 100);
+  const profit = revenue - labour - variable;
+  return { revenue: r2(revenue), labour: r2(labour), variable: r2(variable), profit: r2(profit), margin: revenue > 0 ? r1((profit / revenue) * 100) : null };
+}
+
+// ---------- Building blocks (pure, exported for tests) ----------
+
+// Job Count Status by Date, summed over from..to.
+export function jobsSummary(days, from, to) {
+  const s = Object.fromEntries(R.STATUSES.map(([k]) => [k, { n: 0, amount: 0 }]));
+  const worked = new Set();
+  for (const d of days || []) {
+    if (d.date < from || d.date > to) continue;
+    for (const [k] of R.STATUSES) {
+      s[k].n += d[k]?.n || 0;
+      s[k].amount += d[k]?.amount || 0;
+    }
+    if (d.done?.n > 0) worked.add(d.date);
+  }
+  for (const k of Object.keys(s)) s[k].amount = r2(s[k].amount);
+  // On the books: every visit except the old copies of moved and bumped ones.
+  const bookedKeys = ['done', 'pending', 'cancelled', 'lockout', 'skipped'];
+  const booked = { n: sum(bookedKeys, (k) => s[k].n), amount: r2(sum(bookedKeys, (k) => s[k].amount)) };
+  const lost = { n: s.skipped.n + s.cancelled.n, amount: r2(s.skipped.amount + s.cancelled.amount) };
+  return {
+    ...s,
+    booked,
+    lost,
+    revenue: s.done.amount,
+    cleans: s.done.n,
+    avgClean: s.done.n ? r2(s.done.amount / s.done.n) : null,
+    workDays: worked.size,
+    perWorkDay: worked.size ? r2(s.done.amount / worked.size) : null,
+    lostShare: pct(lost.amount, booked.amount),
+    skipShare: pct(s.skipped.amount, booked.amount),
+    cancelShare: pct(s.cancelled.amount, booked.amount),
+    skipRate: pct(s.skipped.n, booked.n),
+  };
+}
+
+// Employee Stats rows summed (people who worked or were paid in the period).
+export function staffSummary(cleaners) {
+  const worked = (cleaners || []).filter((c) => (c.worked || 0) > 0 || (c.clockHours || 0) > 0 || (c.jobs || 0) > 0);
+  const t = (k) => r2(sum(worked, (c) => c[k]));
+  const sc = { total: t('scorecards'), s4: t('s4'), s3: t('s3'), s2: t('s2'), s1: t('s1'), s0: t('s0') };
+  const scored = sc.s4 + sc.s3 + sc.s2 + sc.s1 + sc.s0;
+  const jobHours = t('jobHours');
+  const clockHours = t('clockHours');
+  return {
+    cleaners: worked.length,
+    daysWorked: t('worked'),
+    late: t('late'),
+    off: t('off'),
+    unexcused: t('unexcused'),
+    excused: t('excused'),
+    jobs: t('jobs'),
+    jobHours,
+    clockHours,
+    onJobsShare: pct(jobHours, clockHours),
+    revenueMc: t('revenue'),
+    scorecards: sc,
+    scoreAverage: scored ? r2((4 * sc.s4 + 3 * sc.s3 + 2 * sc.s2 + sc.s1) / scored) : null,
+    concernShare: scored ? pct(sc.s2 + sc.s1 + sc.s0, scored) : null,
+  };
+}
+
+// Cancellations: how long the customer had been with us when they cancelled.
+const BUCKETS = [['< 3 months', 3], ['3–6 months', 6], ['6–12 months', 12], ['1–2 years', 24], ['2–5 years', 60], ['5+ years', Infinity]];
+export const TENURES = [...BUCKETS.map(([b]) => b), 'Unknown'];
+export function tenureOf(since, on) {
+  if (!since || !on) return 'Unknown';
+  const months = daysBetween(since, on) / 30.44;
+  return BUCKETS.find(([, m]) => months < m)[0];
+}
+const countBy = (list, keysOf) => {
+  const m = new Map();
+  for (const x of list) for (const k of keysOf(x)) m.set(k, (m.get(k) || 0) + 1);
+  return [...m.entries()].map(([key, count]) => ({ key, count })).sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+};
+const NO_REASON = /^(other|not given|none|n\/a)$/i;
+
+export function cancellationSummary(list, from, to) {
+  const inP = (list || []).filter((x) => x.cancelledOn >= from && x.cancelledOn <= to).sort((a, b) => b.cancelledOn.localeCompare(a.cancelledOn));
+  const recurring = inP.filter((x) => R.intervalOf(x.frequency));
+  const withTenure = inP.map((x) => ({ ...x, tenure: tenureOf(x.clientSince, x.cancelledOn), monthlyValue: r2((x.billRate || 0) * R.visitsPerMonth(x.frequency)) }));
+  const reasons = countBy(withTenure, (x) => [x.reason]).map(({ key, count }) => ({
+    reason: key,
+    count,
+    share: pct(count, inP.length),
+    tenures: Object.fromEntries(TENURES.map((b) => [b, withTenure.filter((x) => x.reason === key && x.tenure === b).length])),
+  }));
+  const scored = inP.filter((x) => x.lastScore != null);
+  return {
+    count: inP.length,
+    recurring: recurring.length,
+    monthlyLost: r2(sum(withTenure, (x) => x.monthlyValue)),
+    early: withTenure.filter((x) => x.tenure === '< 3 months').length,
+    within60: inP.filter((x) => x.within60).length,
+    noReason: inP.filter((x) => NO_REASON.test(x.reason)).length,
+    lastScoreAverage: scored.length ? r2(sum(scored, (x) => x.lastScore) / scored.length) : null,
+    reasons,
+    tenures: TENURES.map((b) => ({ tenure: b, count: withTenure.filter((x) => x.tenure === b).length })),
+    teams: countBy(inP, (x) => (teamsOf(x.teams).length ? teamsOf(x.teams) : ['No team'])).map(({ key, count }) => ({ team: key, count })),
+    sources: countBy(inP, (x) => [x.source || 'Not set']).map(({ key, count }) => ({ source: key, count })),
+    frequencies: countBy(inP, (x) => [x.frequency || 'Not set']).map(({ key, count }) => ({ frequency: key, count })),
+    list: withTenure,
+  };
+}
+
+// The recurring book: recurring service sets and what they bring in a week and a month.
+export function recurringBook(sets) {
+  const rec = (sets || []).filter((s) => R.intervalOf(s.frequency) && (s.fee || 0) > 0);
+  const weeklyOf = (s) => s.fee / (R.intervalOf(s.frequency) / 7);
+  const weekly = sum(rec, weeklyOf);
+  const byFrequency = countBy(rec, (s) => [s.frequency]).map(({ key, count }) => {
+    const these = rec.filter((s) => s.frequency === key);
+    return { frequency: key, sets: count, weekly: r2(sum(these, weeklyOf)), averageFee: r2(sum(these, (s) => s.fee) / count) };
+  });
+  return { sets: rec.length, weekly: r2(weekly), monthly: r2((weekly * 52) / 12), averageFee: rec.length ? r2(sum(rec, (s) => s.fee) / rec.length) : null, byFrequency };
+}
+
+// Weekly headcount rows (Employee Turnover Annual) over a period.
+export function turnoverSummary(weeks, from, to) {
+  const w = (weeks || []).filter((x) => x.weekStart >= addDays(from, -6) && x.weekStart <= to);
+  if (!w.length) return null;
+  const hired = sum(w, (x) => x.hired);
+  const terminated = sum(w, (x) => x.terminated);
+  const avgHeadcount = sum(w, (x) => ((x.start || 0) + (x.end || 0)) / 2) / w.length;
+  const last = w[w.length - 1];
+  return { weeks: w.length, headcountStart: w[0].start, headcountEnd: last.end, hired, terminated, avgHeadcount: r1(avgHeadcount), periodTurnover: avgHeadcount ? r1((terminated / avgHeadcount) * 100) : null, rolling3: last.mma3, rolling12: last.mma12 };
+}
+
+// Weekly headcount rows grouped by calendar month.
+export function turnoverByMonth(weeks, blocks) {
+  return blocks.map((b) => {
+    const w = (weeks || []).filter((x) => x.weekStart >= b.from && x.weekStart <= b.to);
+    return { ...b, hired: sum(w, (x) => x.hired), terminated: sum(w, (x) => x.terminated), headcount: w.length ? w[w.length - 1].end : null, rolling12: w.length ? w[w.length - 1].mma12 : null };
+  });
+}
+
+// The next 7 days from Revenue Future.
+export function nextWeek(days) {
+  if (!days?.length) return null;
+  return { days, revenue: r2(sum(days, (d) => d.revenue)), weekAgo: r2(sum(days, (d) => d.revenueWeekAgo)), jobs: sum(days, (d) => d.jobs), jobsWeekAgo: sum(days, (d) => d.jobsWeekAgo) };
+}
+
+// Open capacity ahead (Revenue Production Planning), on days with cleaners on the schedule.
+export function capacitySummary(days, from, to) {
+  const d = (days || []).filter((x) => x.date >= from && x.date <= to);
+  const staffed = d.filter((x) => (x.scheduledHours || 0) > 0);
+  return {
+    days: d.length,
+    staffedDays: staffed.length,
+    revenue: r2(sum(d, (x) => x.revenue)),
+    jobs: sum(d, (x) => x.pendingJobs),
+    allowedHours: r1(sum(d, (x) => x.allowedHours)),
+    scheduledHours: r1(sum(staffed, (x) => x.scheduledHours)),
+    openHours: r1(sum(staffed, (x) => Math.max(x.unusedHours || 0, 0))),
+    lastStaffedDay: staffed.length ? staffed[staffed.length - 1].date : null,
+  };
+}
+
+// A gross margin that falls short of the target: what it would take to reach it.
+export function marginGap(m, paidHours, A) {
+  if (!m || m.margin == null || m.margin >= A.targetMargin) return null;
+  const keep = 1 - A.variable / 100 - A.targetMargin / 100;
+  if (keep <= 0) return null;
+  const revenueNeeded = m.labour / keep;
+  const hoursAllowed = (m.revenue * keep) / labourRate(A);
+  return { revenueNeeded: r2(revenueNeeded - m.revenue), revenueNeededShare: pct(revenueNeeded - m.revenue, m.revenue), fewerHours: r1(paidHours - hoursAllowed) };
+}
+
+// Each service set's profit with the office's costs. Labour per visit is MaidCentral's
+// average labour hours per completed job; paid time beyond the job (driving, waiting) is
+// shared out by the period's paid-hours-to-job-hours factor from Employee Stats.
+export function setEconomics(sets, A, paidFactor = 1) {
+  const keep = Math.max(1 - A.variable / 100 - A.targetMargin / 100, 0.05);
+  return (sets || []).map((s) => {
+    const visits = (s.complete || 0) + (s.closed || 0);
+    const perVisit = s.avgLaborHours > 0 ? s.avgLaborHours : s.complete > 0 && s.laborHours > 0 ? s.laborHours / s.complete : null;
+    const labourHours = perVisit ? perVisit * visits : 0;
+    const revenue = s.revenue || 0;
+    const labour = labourHours * paidFactor * labourRate(A);
+    const variable = revenue * (A.variable / 100);
+    const profit = revenue - labour - variable;
+    const interval = R.intervalOf(s.frequency);
+    const minPrice = perVisit ? (perVisit * paidFactor * labourRate(A)) / keep : null;
+    const suggested = minPrice ? Math.ceil(minPrice / 5) * 5 : null;
+    return {
+      ...s,
+      teams: s.teams || null,
+      recurring: Boolean(interval),
+      visits,
+      labourHours: r2(labourHours),
+      perVisitHours: r2(perVisit),
+      overAllowed: perVisit && s.allowedHours > 0 ? r2(perVisit - s.allowedHours) : null,
+      perLabourHour: labourHours > 0 ? r2(revenue / labourHours) : null,
+      labour: r2(labour),
+      profit: r2(profit),
+      margin: revenue > 0 && labourHours > 0 ? r1((profit / revenue) * 100) : null,
+      suggested,
+      increase: suggested && s.fee ? r2(suggested - s.fee) : null,
+      monthlyGap: suggested && s.fee && suggested > s.fee ? r2((suggested - s.fee) * R.visitsPerMonth(s.frequency)) : 0,
+    };
+  });
+}
+
+const groupEconomics = (rows, keysOf) => {
+  const m = new Map();
+  for (const r of rows) for (const k of keysOf(r)) {
+    const share = 1 / Math.max(keysOf(r).length, 1);
+    const x = m.get(k) || { key: k, sets: 0, visits: 0, revenue: 0, labourHours: 0, profit: 0 };
+    x.sets += 1;
+    x.visits += r.visits * share;
+    x.revenue += (r.revenue || 0) * share;
+    x.labourHours += r.labourHours * share;
+    x.profit += r.profit * share;
+    m.set(k, x);
+  }
+  return [...m.values()]
+    .map((x) => ({ ...x, visits: r1(x.visits), revenue: r2(x.revenue), labourHours: r1(x.labourHours), profit: r2(x.profit), perLabourHour: x.labourHours ? r2(x.revenue / x.labourHours) : null, margin: x.revenue > 0 && x.labourHours > 0 ? r1((x.profit / x.revenue) * 100) : null }))
+    .sort((a, b) => b.revenue - a.revenue);
+};
+
+// ---------- Sections ----------
+
+export function buildOverview(d, { period: P, previous: Q, A, today }) {
+  const jobsNow = d.jobs ? jobsSummary(d.jobs.days, P.from, P.to) : null;
+  const jobsBefore = d.jobs ? jobsSummary(d.jobs.days, Q.from, Q.to) : null;
+  const staffNow = d.staff ? staffSummary(d.staff.cleaners) : null;
+  const staffBefore = d.staffPrev ? staffSummary(d.staffPrev.cleaners) : null;
+  const marginNow = jobsNow && staffNow?.clockHours ? grossMargin(jobsNow.revenue, staffNow.clockHours, A) : null;
+  const marginBefore = jobsBefore && staffBefore?.clockHours ? grossMargin(jobsBefore.revenue, staffBefore.clockHours, A) : null;
+  const perHour = (j, s) => (j && s?.clockHours ? r2(j.revenue / s.clockHours) : null);
+  const cancelNow = d.cancels ? cancellationSummary(d.cancels.list, P.from, P.to) : null;
+  const cancelBefore = d.cancels ? cancellationSummary(d.cancels.list, Q.from, Q.to) : null;
+  const ahead = d.future ? nextWeek(d.future.days) : null;
+  const team = d.turnover ? turnoverSummary(d.turnover.weeks, P.from, P.to) : null;
+  const latestTurnover = d.turnover?.weeks?.length ? d.turnover.weeks[d.turnover.weeks.length - 1] : null;
+  const capacity = d.plan ? capacitySummary(d.plan.days, today, addDays(today, 6)) : null;
+  const scores = d.scores ? { now: d.scores.now, before: d.scores.before, followUp: d.scores.followUp?.length || 0 } : null;
+  const out = {
+    jobs: { now: jobsNow, before: jobsBefore },
+    margin: { now: marginNow, before: marginBefore, gap: marginGap(marginNow, staffNow?.clockHours, A) },
+    perPaidHour: { now: perHour(jobsNow, staffNow), before: perHour(jobsBefore, staffBefore) },
+    staff: { now: staffNow, before: staffBefore },
+    sales: { now: d.sales?.company || null, before: d.salesPrev?.company || null },
+    cancellations: { now: cancelNow && { ...cancelNow, list: undefined, reasons: undefined }, before: cancelBefore && { count: cancelBefore.count, monthlyLost: cancelBefore.monthlyLost, early: cancelBefore.early } },
+    ahead,
+    team: team && { ...team, latest12: latestTurnover?.mma12 ?? null, headcountNow: latestTurnover?.end ?? null },
+    capacity,
+    scores,
+  };
+  out.insights = overviewInsights(out, { A, cancelNow });
   return out;
 }
 
-// The report for a period (default this month so far) with the previous period of the same
-// length, and `months` (6 or 12) of monthly trend.
-export async function reports(mc, q = {}) {
-  const today = localToday();
-  const months = Number(q.months) === 12 ? 12 : 6;
-  const from = q.from || `${today.slice(0, 7)}-01`;
-  const to = q.to || today;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from) throw new McError('input', 'Choose a period (from and to).');
-  const len = daysBetween(from, to < today ? to : addDays(today, -1)) + 1;
-  if (len > 370) throw new McError('input', 'Choose a period of up to a year.');
-  const { from: pFrom, to: pTo } = previousPeriod(from, to < today ? to : addDays(today, -1));
-  const blocks = monthBlocks(today, months);
-  const earliest = [pFrom, blocks[0].from].sort()[0];
-  const key = JSON.stringify([today, from, to, months]);
-  return cached(mc, key, FRESH.board, async () => {
-    const prog = { stage: 'bookings', done: 0, total: 0 };
-    progress.set(mc, prog);
-    try {
-      // Bookings from 4 months before the earliest date (to know who was a customer) to 6
-      // weeks ahead (who is still booked); shifts from 60 days before to 2 weeks ahead.
-      const boardFrom = addDays(earliest, -NEW_GAP - 10);
-      const shiftFrom = addDays(earliest, -HIRE_GAP - 5);
-      const shiftTo = addDays(today, 14);
-      prog.total = daysBetween(shiftFrom, shiftTo) + 1;
-      const [board, shifts, directory, scores] = await Promise.all([
-        boardRows(mc, boardFrom, addDays(today, 42)),
-        shiftRows(mc, shiftFrom, shiftTo, prog),
-        cleanerDirectory(mc).catch((e) => {
-          if (e.code === 'expired') throw e;
-          return null;
-        }),
-        scorecards(mc, { from, to: to < today ? to : today }).catch((e) => {
-          if (e.code === 'expired') throw e;
-          return null;
-        }),
-      ]);
-      prog.stage = 'working';
-      const customers = customerHistory(board.rows).map((c) => ({ ...c, loadedFrom: boardFrom }));
-      const kpi = (f, t) => periodKpis({ rows: board.rows, shifts, customers, from: f, to: t, today });
-      const now = kpi(from, to);
-      const before = kpi(pFrom, pTo);
-      const trend = blocks.map((b) => {
-        const k = kpi(b.from, b.to);
-        const { lists, byTeam, ...rest } = k;
-        return { ...b, ...rest };
-      });
-      // Names for cleaners (employee list), with hire dates.
-      const names = new Map();
-      if (directory) {
-        const col = (h) => directory.headers.indexOf(h);
-        for (const r of directory.rows) {
-          const name = [r.cells[col('First Name')], r.cells[col('Last Name')]].filter(Boolean).join(' ').trim();
-          if (r.id) names.set(String(r.id), { name, hired: col('Hire Date') >= 0 ? r.cells[col('Hire Date')] : null });
-        }
-      }
-      const person = (p) => ({ ...p, name: names.get(String(p.employeeId))?.name || `Employee ${p.employeeId}`, hired: names.get(String(p.employeeId))?.hired || null });
-      for (const k of [now, before]) {
-        k.lists.left = k.lists.left.map(person);
-        k.lists.started = k.lists.started.map(person);
-      }
-      return {
-        today,
-        period: { from: now.from, to: now.to, requestedTo: to },
-        previous: { from: before.from, to: before.to },
-        now,
-        before,
-        trend,
-        atRisk: atRisk(customers, today),
-        booked: (() => {
-          // Revenue already booked for the next 4 weeks (real visits, not done yet).
-          const ahead = board.rows.filter((r) => r.date >= today && r.date <= addDays(today, 27) && isVisit(r.status) && !DONE.test(r.status));
-          return { from: today, to: addDays(today, 27), visits: ahead.length, revenue: round(ahead.reduce((s, r) => s + revenueOf(r).amount, 0), 2), hours: round(ahead.reduce((s, r) => s + (r.allowedHours || 0), 0)) };
-        })(),
-        scorecards: scores ? { average: scores.now?.average ?? null, responses: scores.now?.responses ?? 0, before: scores.before?.average ?? null } : null,
-        checked: { at: new Date(board.at).toISOString(), bookings: board.rows.length, shiftDays: prog.total, bookingsFrom: boardFrom, shiftsFrom: shiftFrom },
-      };
-    } finally {
-      progress.delete(mc);
-    }
-  });
+function overviewInsights(o, { A, cancelNow }) {
+  const out = [];
+  const m = o.margin.now;
+  if (m?.margin != null && o.margin.gap) out.push({ tone: 'warn', tab: 'profit', text: `Gross margin is ${m.margin}% against your ${A.targetMargin}% target. At the same paid hours, revenue would need to be about ${money(o.margin.gap.revenueNeeded)} higher (${o.margin.gap.revenueNeededShare}%), or the same cleans done in about ${Math.round(o.margin.gap.fewerHours).toLocaleString('en-US')} fewer paid hours. Profit & pricing lists the customers priced below it.` });
+  else if (m?.margin != null) out.push({ tone: 'good', tab: 'profit', text: `Gross margin is ${m.margin}%, at or above your ${A.targetMargin}% target.` });
+  const j = o.jobs.now;
+  if (j && j.lostShare >= 5) out.push({ tone: j.lostShare >= 10 ? 'bad' : 'warn', tab: 'money', text: `Skipped and cancelled visits cost ${money(j.lost.amount)}: ${j.lostShare}% of what was booked (skips ${money(j.skipped.amount)}, cancellations ${money(j.cancelled.amount)}).` });
+  const s = o.sales.now;
+  if (s && (s.salesRecurring || s.lossRecurring)) {
+    const net = s.netGainWeekly;
+    out.push({ tone: net < 0 ? 'bad' : 'good', tab: 'sales', text: `Recurring business ${net < 0 ? 'shrank' : 'grew'} by ${money(net)} a week: ${plural(s.salesRecurring, 'recurring customer')} sold (+${money(s.salesRecurringWeekly)}/wk) and ${s.lossRecurring} lost (−${money(s.lossRecurringWeekly)}/wk).` });
+  }
+  if (cancelNow?.count >= 3) {
+    if (cancelNow.early / cancelNow.count >= 0.3) out.push({ tone: 'warn', tab: 'customers', text: `${cancelNow.early} of the ${cancelNow.count} cancellations came within 3 months of starting. The first few cleans decide whether a customer stays.` });
+    if (cancelNow.noReason / cancelNow.count >= 0.5) out.push({ tone: 'warn', tab: 'customers', text: `${pct(cancelNow.noReason, cancelNow.count)}% of cancellations are recorded as "Other" or with no reason, so MaidCentral can't show why customers leave. Picking the real reason when cancelling would.` });
+  }
+  const st = o.staff.now;
+  if (st?.onJobsShare != null && st.onJobsShare < 75) out.push({ tone: 'warn', tab: 'cleaners', text: `Cleaners spent ${st.onJobsShare}% of their paid time on jobs. The other ${Math.round(st.clockHours - st.jobHours).toLocaleString('en-US')} paid hours went on driving, waiting and gaps between cleans.` });
+  if (o.ahead && o.ahead.weekAgo > 0) {
+    const ch = o.ahead.revenue - o.ahead.weekAgo;
+    if (Math.abs(ch) / o.ahead.weekAgo >= 0.02) out.push({ tone: ch < 0 ? 'warn' : 'good', tab: 'money', text: `The next 7 days are booked at ${money(o.ahead.revenue)}, ${money(ch)} ${ch < 0 ? 'less' : 'more'} than the same days looked a week ago.` });
+  }
+  if (o.capacity?.openHours >= 8) out.push({ tone: 'info', tab: 'money', text: `${Math.round(o.capacity.openHours)} cleaner-hours on the schedule in the next 7 days have no job yet. Openings & sales shows where they are.` });
+  if (o.team?.latest12 != null && o.team.latest12 >= 60) out.push({ tone: 'warn', tab: 'cleaners', text: `Cleaner turnover is running at ${o.team.latest12}% a year (MaidCentral's 12-month average)${o.team.terminated ? `; ${o.team.terminated} left in this period and ${o.team.hired} started` : ''}.` });
+  const sc = o.scores?.now;
+  if (sc?.responses) {
+    if (sc.concernShare >= 5) out.push({ tone: 'warn', tab: 'quality', text: `${sc.concernShare}% of scorecards raised concerns (0–2). ${o.scores.followUp} customer${o.scores.followUp === 1 ? '' : 's'} to follow up in Quality.` });
+    else out.push({ tone: 'good', tab: 'quality', text: `Customers scored cleans ${sc.average} out of 4 on average (${sc.responses} scorecards).` });
+  }
+  return out;
 }
+
+export function buildMoney(d, { period: P, previous: Q, A, blocks, today }) {
+  const days = d.jobs?.days || [];
+  const now = jobsSummary(days, P.from, P.to);
+  const before = jobsSummary(days, Q.from, Q.to);
+  const yesterday = addDays(today, -1);
+  const staffBy = new Map((d.staffMonths || []).map((x) => [x.from, staffSummary(x.cleaners)]));
+  const months = blocks.map((b) => {
+    const to = b.to < yesterday ? b.to : yesterday;
+    const j = jobsSummary(days, b.from, to);
+    const st = staffBy.get(b.from);
+    const m = st?.clockHours ? grossMargin(j.revenue, st.clockHours, A) : null;
+    return { label: b.label, from: b.from, to, partial: b.partial, revenue: j.revenue, booked: j.booked.amount, cleans: j.cleans, avgClean: j.avgClean, skipped: j.skipped.amount, cancelled: j.cancelled.amount, lostShare: j.lostShare, paidHours: st?.clockHours ?? null, perPaidHour: st?.clockHours ? r2(j.revenue / st.clockHours) : null, margin: m?.margin ?? null, profit: m?.profit ?? null, labour: m?.labour ?? null };
+  });
+  const firstWithData = months.findIndex((m) => m.booked > 0);
+  const daily = days.filter((x) => x.date >= P.from && x.date <= P.to).map((x) => ({ date: x.date, revenue: x.done.amount, cleans: x.done.n, skipped: x.skipped.amount, cancelled: x.cancelled.amount, booked: r2(x.done.amount + x.pending.amount + x.cancelled.amount + x.lockout.amount + x.skipped.amount) }));
+  const wd = new Map();
+  for (const x of daily) {
+    if (!x.cleans) continue;
+    const k = new Date(`${x.date}T00:00:00Z`).getUTCDay();
+    const w = wd.get(k) || { day: k, days: 0, revenue: 0, cleans: 0 };
+    w.days += 1;
+    w.revenue += x.revenue;
+    w.cleans += x.cleans;
+    wd.set(k, w);
+  }
+  const weekdays = [1, 2, 3, 4, 5, 6, 0].filter((k) => wd.has(k)).map((k) => {
+    const w = wd.get(k);
+    return { day: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][k], days: w.days, averageRevenue: r2(w.revenue / w.days), averageCleans: r1(w.cleans / w.days) };
+  });
+  const weeks = d.byWeek?.weeks || [];
+  const inP = weeks.filter((w) => w.weekStart && w.weekStart >= P.from && w.weekStart <= P.to);
+  const recurring = d.byWeek && {
+    year: d.byWeek.year,
+    weeks,
+    yearToDate: { gained: sum(weeks, (w) => w.gained), gainedWeekly: r2(sum(weeks, (w) => w.gainedWeekly)), lost: sum(weeks, (w) => w.lost), lostWeekly: r2(sum(weeks, (w) => w.lostWeekly)), netWeekly: r2(sum(weeks, (w) => w.netWeekly)) },
+    period: { gained: sum(inP, (w) => w.gained), gainedWeekly: r2(sum(inP, (w) => w.gainedWeekly)), lost: sum(inP, (w) => w.lost), lostWeekly: r2(sum(inP, (w) => w.lostWeekly)), netWeekly: r2(sum(inP, (w) => w.netWeekly)), weeks: inP.length },
+  };
+  const staffNow = d.staff ? staffSummary(d.staff.cleaners) : null;
+  const staffBefore = d.staffPrev ? staffSummary(d.staffPrev.cleaners) : null;
+  const marginNow = staffNow?.clockHours ? grossMargin(now.revenue, staffNow.clockHours, A) : null;
+  const out = {
+    now,
+    before,
+    margin: { now: marginNow, before: staffBefore?.clockHours ? grossMargin(before.revenue, staffBefore.clockHours, A) : null, gap: marginGap(marginNow, staffNow?.clockHours, A) },
+    paidHours: { now: staffNow?.clockHours ?? null, before: staffBefore?.clockHours ?? null },
+    months: firstWithData > 0 ? months.slice(firstWithData) : months,
+    daily,
+    weekdays,
+    recurring,
+    past: d.past?.days || null,
+    ahead: d.future ? nextWeek(d.future.days) : null,
+    plan: d.plan ? { days: d.plan.days, next7: capacitySummary(d.plan.days, today, addDays(today, 6)), next30: capacitySummary(d.plan.days, today, addDays(today, 29)) } : null,
+  };
+  out.insights = moneyInsights(out, A);
+  return out;
+}
+
+function moneyInsights(o, A) {
+  const out = [];
+  const n = o.now;
+  if (n.booked.amount > 0) {
+    if (n.skipShare >= 5) out.push({ tone: n.skipShare >= 10 ? 'bad' : 'warn', text: `Skips took ${money(n.skipped.amount)} (${n.skipShare}% of booked revenue, ${plural(n.skipped.n, 'visit')}). Filling skipped spots from the waitlist or charging a late-skip fee would recover part of it.` });
+    if (n.cancelShare >= 2) out.push({ tone: 'warn', text: `Cancelled visits took ${money(n.cancelled.amount)} (${n.cancelShare}%).` });
+  }
+  if (o.margin.gap) out.push({ tone: 'warn', text: `Margin is ${o.margin.now.margin}% (target ${A.targetMargin}%). About ${money(o.margin.gap.revenueNeeded)} more revenue at the same hours would reach it.` });
+  const wk = o.weekdays.filter((w) => w.days >= 2);
+  if (wk.length >= 3) {
+    const best = [...wk].sort((a, b) => b.averageRevenue - a.averageRevenue)[0];
+    const worst = [...wk].sort((a, b) => a.averageRevenue - b.averageRevenue)[0];
+    if (best.averageRevenue > worst.averageRevenue * 1.15) out.push({ tone: 'info', text: `${worst.day}s bring the least (${money(worst.averageRevenue)} a day on average) and ${best.day}s the most (${money(best.averageRevenue)}). ${worst.day}s are the easiest day to sell.` });
+  }
+  if (o.recurring?.period?.weeks) {
+    const p = o.recurring.period;
+    if (p.netWeekly) out.push({ tone: p.netWeekly < 0 ? 'bad' : 'good', text: `Recurring revenue ${p.netWeekly < 0 ? 'fell' : 'rose'} by ${money(p.netWeekly)} a week over the period: ${p.gained} recurring service${p.gained === 1 ? '' : 's'} gained (+${money(p.gainedWeekly)}/wk), ${p.lost} lost (−${money(p.lostWeekly)}/wk).` });
+  }
+  if (o.plan?.next7?.openHours >= 8) out.push({ tone: 'info', text: `${Math.round(o.plan.next7.openHours)} scheduled cleaner-hours in the next 7 days have no job yet.` });
+  return out;
+}
+
+export function buildProfit(d, { period: P, A }) {
+  const staff = d.staff ? staffSummary(d.staff.cleaners) : null;
+  const paidFactor = staff && staff.jobHours > 0 && staff.clockHours > staff.jobHours ? r2(staff.clockHours / staff.jobHours) : 1;
+  const rows = setEconomics(d.sets?.sets || [], A, paidFactor);
+  const withLabour = rows.filter((r) => r.labourHours > 0);
+  const revenue = r2(sum(rows, (r) => r.revenue));
+  const revenueWithLabour = sum(withLabour, (r) => r.revenue);
+  const labourHours = r1(sum(withLabour, (r) => r.labourHours));
+  const profit = sum(withLabour, (r) => r.profit);
+  const recurring = rows.filter((r) => r.recurring);
+  const review = recurring.filter((r) => r.perVisitHours && r.complete > 0 && r.increase >= 5).sort((a, b) => b.monthlyGap - a.monthlyGap);
+  const stale = recurring.filter((r) => (r.lastRateChangeDays || 0) >= 365).sort((a, b) => b.lastRateChangeDays - a.lastRateChangeDays);
+  const slow = rows.filter((r) => r.overAllowed != null && r.complete >= 2 && r.overAllowed > 0.15 * r.allowedHours).sort((a, b) => b.overAllowed - a.overAllowed);
+  const fast = rows.filter((r) => r.overAllowed != null && r.complete >= 2 && -r.overAllowed > 0.25 * r.allowedHours);
+  const out = {
+    period: P,
+    paidFactor,
+    staffKnown: Boolean(staff),
+    totals: {
+      sets: rows.length,
+      recurringSets: recurring.length,
+      visits: sum(rows, (r) => r.visits),
+      revenue,
+      labourHours,
+      perLabourHour: labourHours ? r2(revenueWithLabour / labourHours) : null,
+      profit: r2(profit),
+      margin: revenueWithLabour > 0 ? r1((profit / revenueWithLabour) * 100) : null,
+      reviewCount: review.length,
+      reviewMonthly: r2(sum(review, (r) => r.monthlyGap)),
+      staleCount: stale.length,
+      slowCount: slow.length,
+    },
+    book: recurringBook(rows),
+    byFrequency: groupEconomics(withLabour, (r) => [r.frequency || 'Not set']),
+    byZone: groupEconomics(withLabour, (r) => [r.zone || 'No zone']),
+    byTeam: groupEconomics(withLabour, (r) => (teamsOf(r.teams).length ? teamsOf(r.teams) : ['No team'])),
+    bySource: groupEconomics(withLabour, (r) => [r.source || 'Not set']),
+    review: review.slice(0, 200),
+    stale: stale.slice(0, 200),
+    slow: slow.slice(0, 200),
+    fastCount: fast.length,
+    sets: rows.sort((a, b) => (a.margin ?? 999) - (b.margin ?? 999)),
+  };
+  out.insights = profitInsights(out, A);
+  return out;
+}
+
+function profitInsights(o, A) {
+  const out = [];
+  const t = o.totals;
+  if (t.margin != null) out.push({ tone: t.margin < A.targetMargin ? 'warn' : 'good', text: `Across ${t.sets} service sets, cleans brought ${t.perLabourHour ? `$${t.perLabourHour}` : '–'} per labour hour on the job, for an estimated gross margin of ${t.margin}% (target ${A.targetMargin}%).` });
+  if (t.reviewCount) out.push({ tone: 'warn', text: `${plural(t.reviewCount, 'recurring customer is', 'recurring customers are')} priced below your target margin for the time their clean takes. Raising them to the suggested prices would add about ${money(t.reviewMonthly)} a month.` });
+  if (t.staleCount) out.push({ tone: 'info', text: `${plural(t.staleCount, 'recurring customer has', 'recurring customers have')} had the same price for a year or more.` });
+  if (t.slowCount) out.push({ tone: 'warn', text: `${plural(t.slowCount, 'clean takes', 'cleans take')} more than 15% longer than its allowed hours on average. Their allowed hours (or price) may need updating.` });
+  if (o.paidFactor > 1) out.push({ tone: 'info', text: `For every hour on a job, cleaners were paid about ${o.paidFactor} hours (driving, waiting, gaps), so each job's labour cost includes that share.` });
+  return out;
+}
+
+export function buildSales(d, { period: P }) {
+  const now = d.sales?.company || null;
+  const before = d.salesPrev?.company || null;
+  const items = (d.sales?.items || []).filter((x) => !x.date || (x.date >= P.from && x.date <= P.to));
+  const by = (keyOf) => {
+    const m = new Map();
+    for (const x of items) {
+      const k = keyOf(x);
+      const g = m.get(k) || { key: k, leads: 0, quotes: 0, sales: 0, lost: 0, salesValue: 0, lostWeekly: 0 };
+      if (/needs contact/i.test(x.status)) g.leads += 1;
+      else if (/quot/i.test(x.status)) g.quotes += 1;
+      else if (/book/i.test(x.status)) (g.sales += 1), (g.salesValue += x.billRate);
+      else if (/lost/i.test(x.status)) (g.lost += 1), (g.lostWeekly += Math.abs(x.weekly));
+      m.set(k, g);
+    }
+    return [...m.values()].map((g) => ({ ...g, salesValue: r2(g.salesValue), lostWeekly: r2(g.lostWeekly), closeRate: pct(g.sales, g.leads) })).sort((a, b) => b.sales - a.sales || b.leads - a.leads);
+  };
+  const statusOf = (re) => items.filter((x) => re.test(x.status)).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  const out = {
+    now,
+    before,
+    goals: d.sales?.goals || null,
+    bySource: by((x) => x.source),
+    byCreator: by((x) => x.createdBy || 'Not recorded'),
+    people: (d.sales?.people || []).filter((p) => p.visible || p.leads || p.quotes || p.sales).sort((a, b) => b.sales - a.sales || b.leads - a.leads),
+    months: (d.months || []).map((m) => ({ label: m.label, from: m.from, to: m.to, partial: m.partial, ...m.company })),
+    sold: statusOf(/book/i),
+    lost: statusOf(/lost/i),
+  };
+  const firstWithData = out.months.findIndex((m) => m.leads || m.salesTotal || m.lossTotal);
+  if (firstWithData > 0) out.months = out.months.slice(firstWithData);
+  out.insights = salesInsights(out);
+  return out;
+}
+
+function salesInsights(o) {
+  const out = [];
+  const n = o.now;
+  if (!n) return out;
+  if (n.leads) out.push({ tone: 'info', text: `${plural(n.leads, 'lead')}, ${plural(n.quotes, 'quote')} and ${plural(n.salesTotal, 'sale')} (${n.salesRecurring} recurring, ${n.salesOneTime} one-time): ${pct(n.salesTotal, n.leads)}% of leads became a sale.` });
+  if (n.salesRecurring || n.lossRecurring) out.push({ tone: n.netGainWeekly < 0 ? 'bad' : 'good', text: `Net recurring change: ${n.netGain > 0 ? '+' : ''}${n.netGain} customers, ${n.netGainWeekly < 0 ? '−' : '+'}${money(n.netGainWeekly)} a week (${n.salesRecurring} sold, ${n.lossRecurring} lost).` });
+  const src = o.bySource.filter((s) => s.leads >= 5);
+  if (src.length >= 2) {
+    const best = [...src].sort((a, b) => (b.closeRate ?? 0) - (a.closeRate ?? 0))[0];
+    const worst = [...src].sort((a, b) => (a.closeRate ?? 0) - (b.closeRate ?? 0))[0];
+    if (best.key !== worst.key) out.push({ tone: 'info', text: `${best.key.trim()} leads close best (${best.closeRate}% of ${best.leads}); ${worst.key.trim()} leads close at ${worst.closeRate ?? 0}% (${worst.leads} leads).` });
+  }
+  const notSet = o.bySource.find((s) => /^(other|not set)$/i.test(s.key.trim()));
+  const all = o.bySource.reduce((s, x) => s + x.leads + x.sales, 0);
+  if (notSet && all && (notSet.leads + notSet.sales) / all >= 0.3) out.push({ tone: 'warn', text: `${pct(notSet.leads + notSet.sales, all)}% of leads and sales have the source "${notSet.key.trim()}", so it isn't clear which marketing brings customers. Choosing the real source when adding a lead fixes that.` });
+  if (o.goals?.recurringSales) out.push({ tone: n.salesRecurring >= o.goals.recurringSales ? 'good' : 'warn', text: `Recurring sales: ${n.salesRecurring} against a goal of ${o.goals.recurringSales}.` });
+  return out;
+}
+
+export function buildCustomers(d, { period: P, previous: Q, blocks, today }) {
+  const base = d.base?.customers || [];
+  const booked = base.filter((c) => c.nextCleaning && c.nextCleaning >= today);
+  const recent = base.filter((c) => c.lastCleaning && c.lastCleaning >= addDays(today, -90));
+  const byKey = new Map();
+  for (const c of base) {
+    const k = R.personKey(c.name);
+    if (!byKey.has(k)) byKey.set(k, []);
+    byKey.get(k).push(c);
+  }
+  const lookup = (name) => byKey.get(R.personKey(name)) || [];
+  const isBooked = (name) => lookup(name).some((c) => c.nextCleaning && c.nextCleaning >= today);
+  const cancelNow = d.cancels ? cancellationSummary(d.cancels.list, P.from, P.to) : null;
+  const cancelBefore = d.cancels ? cancellationSummary(d.cancels.list, Q.from, Q.to) : null;
+  const firsts = d.firsts?.visits || [];
+  const newIn = (from, to) => {
+    const v = firsts.filter((x) => x.jobDate >= from && x.jobDate <= to);
+    const rec = v.filter((x) => R.intervalOf(x.frequency));
+    return { total: v.length, recurring: rec.length, oneTime: v.length - rec.length, value: r2(sum(v, (x) => x.billRate)), monthlyRecurring: r2(sum(rec, (x) => x.billRate * R.visitsPerMonth(x.frequency))), list: v.sort((a, b) => b.jobDate.localeCompare(a.jobDate)) };
+  };
+  const newNow = newIn(P.from, P.to);
+  const newBefore = newIn(Q.from, Q.to);
+  const book = d.sets ? recurringBook(d.sets.sets) : null;
+  const cancelled = new Set((d.cancels?.list || []).filter((x) => x.cancelledOn >= addDays(today, -180)).map((x) => R.personKey(x.customer)));
+  // At risk: recurring customers cleaned in the last 60 days with nothing booked (and not
+  // cancelled), or with their next clean much later than usual.
+  const atRisk = [];
+  const seen = new Set();
+  const joins = { recurringCustomers: 0, foundInCustomerStats: 0 };
+  for (const s of d.sets?.sets || []) {
+    const interval = R.intervalOf(s.frequency);
+    const k = R.personKey(s.customer);
+    if (!interval || seen.has(k) || cancelled.has(k)) continue;
+    seen.add(k);
+    joins.recurringCustomers += 1;
+    const c = lookup(s.customer)[0];
+    if (!c) continue;
+    joins.foundInCustomerStats += 1;
+    const next = c.nextCleaning && c.nextCleaning >= today ? c.nextCleaning : null;
+    const last = c.lastCleaning || null;
+    const gap = next && last ? daysBetween(last, next) : null;
+    const reason = !next ? 'Nothing booked' : gap > interval * 1.5 + 7 ? `Next clean ${gap} days after the last` : null;
+    if (!reason) continue;
+    const raised = s.prevFee && s.fee > s.prevFee && s.rateDate && s.rateDate >= addDays(today, -90);
+    atRisk.push({ customer: s.customer, frequency: s.frequency, teams: s.teams, zone: s.zone, fee: s.fee, monthlyValue: r2(s.fee * R.visitsPerMonth(s.frequency)), lastCleaning: last, nextCleaning: next, daysSince: last ? daysBetween(last, today) : null, reason, priceRaised: raised ? { from: s.prevFee, to: s.fee, on: s.rateDate } : null });
+  }
+  atRisk.sort((a, b) => (a.nextCleaning ? 1 : 0) - (b.nextCleaning ? 1 : 0) || b.monthlyValue - a.monthlyValue);
+  // Cohorts: new recurring customers by the month of their first clean, and how many are
+  // still booked today.
+  const cohorts = blocks.map((b) => {
+    const v = firsts.filter((x) => x.jobDate >= b.from && x.jobDate <= b.to && R.intervalOf(x.frequency));
+    const stillBooked = v.filter((x) => isBooked(x.customer)).length;
+    const gone = v.filter((x) => cancelled.has(R.personKey(x.customer))).length;
+    return { label: b.label, from: b.from, partial: b.partial, started: v.length, stillBooked, cancelled: gone, retained: pct(stillBooked, v.length) };
+  });
+  const months = blocks.map((b) => {
+    const to = b.to < today ? b.to : today;
+    const c = d.cancels ? cancellationSummary(d.cancels.list, b.from, to) : null;
+    const n = newIn(b.from, to);
+    return { label: b.label, from: b.from, to, partial: b.partial, newRecurring: n.recurring, newOneTime: n.oneTime, cancelled: c?.count ?? null, monthlyLost: c?.monthlyLost ?? null, monthlyGained: n.monthlyRecurring, net: c ? n.recurring - c.recurring : null };
+  });
+  const firstWithData = months.findIndex((m) => m.newRecurring || m.newOneTime || m.cancelled);
+  // Top customers and how much of the revenue they bring.
+  const byRevenue = [...base].filter((c) => (c.last12 || 0) > 0).sort((a, b) => b.last12 - a.last12);
+  const total12 = sum(byRevenue, (c) => c.last12);
+  const topTen = byRevenue.slice(0, Math.max(1, Math.ceil(byRevenue.length / 10)));
+  // By lead source: customers booked, revenue in the last 12 months, new and cancelled now.
+  const srcMap = new Map();
+  const src = (k) => srcMap.get(k) || srcMap.set(k, { source: k, customers: 0, booked: 0, revenue12: 0, newNow: 0, cancelledNow: 0 }).get(k);
+  for (const c of base) {
+    const s = src(c.source || 'Not set');
+    s.customers += 1;
+    if (c.nextCleaning && c.nextCleaning >= today) s.booked += 1;
+    s.revenue12 += c.last12 || 0;
+  }
+  for (const v of newNow.list) src(lookup(v.customer)[0]?.source || 'Not set').newNow += 1;
+  for (const x of cancelNow?.list || []) src(x.source || 'Not set').cancelledNow += 1;
+  const out = {
+    base: { customers: base.length, booked: booked.length, cleanedLast90: recent.length, revenue12: r2(total12), averagePerCustomer: byRevenue.length ? r2(total12 / byRevenue.length) : null, topTenShare: pct(sum(topTen, (c) => c.last12), total12), topTenCount: topTen.length },
+    book,
+    newCustomers: { now: { ...newNow, list: undefined }, before: { ...newBefore, list: undefined } },
+    cancellations: { now: cancelNow && { ...cancelNow, list: undefined }, before: cancelBefore && { count: cancelBefore.count, recurring: cancelBefore.recurring, monthlyLost: cancelBefore.monthlyLost, early: cancelBefore.early } },
+    cancelRate: book && cancelNow ? { now: pct(cancelNow.recurring, book.sets + cancelNow.recurring), base: book.sets } : null,
+    months: firstWithData > 0 ? months.slice(firstWithData) : months,
+    cohorts: cohorts.filter((c) => c.started),
+    atRisk: atRisk.slice(0, 300),
+    joins: { ...joins, firstCleans: firsts.length, firstCleansFound: firsts.filter((x) => lookup(x.customer).length).length },
+    bySource: [...srcMap.values()].map((s) => ({ ...s, revenue12: r2(s.revenue12) })).sort((a, b) => b.revenue12 - a.revenue12),
+    top: byRevenue.slice(0, 25).map((c) => ({ name: c.name, source: c.source, startDate: c.startDate, last12: c.last12, allTime: c.allTime, lastCleaning: c.lastCleaning, nextCleaning: c.nextCleaning })),
+    lists: { cancelled: cancelNow?.list || [], newCustomers: newNow.list },
+  };
+  out.insights = customerInsights(out);
+  return out;
+}
+
+function customerInsights(o) {
+  const out = [];
+  const c = o.cancellations.now;
+  const n = o.newCustomers.now;
+  if (c && (c.recurring || n.recurring)) {
+    const net = n.recurring - c.recurring;
+    out.push({ tone: net < 0 ? 'bad' : 'good', text: `${plural(n.recurring, 'new recurring customer')} had their first clean and ${plural(c.recurring, 'recurring customer')} cancelled: ${net >= 0 ? '+' : ''}${net} overall, about ${money(n.monthlyRecurring - c.monthlyLost)} a month ${n.monthlyRecurring - c.monthlyLost < 0 ? 'less' : 'more'} in recurring revenue.` });
+  }
+  if (c?.count >= 3) {
+    const top = c.reasons.filter((r) => !NO_REASON.test(r.reason))[0];
+    if (top && top.count >= 2) out.push({ tone: 'info', text: `The most common recorded reason for cancelling is ${top.reason.toLowerCase()} (${top.count} of ${c.count}).` });
+    if (c.early) out.push({ tone: 'warn', text: `${c.early} cancellation${c.early === 1 ? '' : 's'} came from customers in their first 3 months${c.within60 ? ` (${c.within60} within 60 days)` : ''}.` });
+  }
+  if (o.atRisk.length) out.push({ tone: 'warn', text: `${plural(o.atRisk.length, 'recurring customer has', 'recurring customers have')} no next clean booked or a long gap before it, worth about ${money(sum(o.atRisk, (x) => x.monthlyValue))} a month. A call now may keep them (list below).` });
+  const coh = o.cohorts.filter((x) => !x.partial && x.started >= 3);
+  if (coh.length) {
+    const avg = r1(sum(coh, (x) => x.retained) / coh.length);
+    out.push({ tone: avg < 70 ? 'warn' : 'info', text: `Of new recurring customers since ${coh[0].label}, ${avg}% are still booked today (average of the months).` });
+  }
+  if (o.base.topTenShare) out.push({ tone: 'info', text: `The top ${o.base.topTenCount} customers (10%) brought ${o.base.topTenShare}% of the last 12 months' revenue.` });
+  return out;
+}
+
+export function buildCleaners(d, { period: P, previous: Q, blocks, today }) {
+  const now = d.staff ? staffSummary(d.staff.cleaners) : null;
+  const before = d.staffPrev ? staffSummary(d.staffPrev.cleaners) : null;
+  const jobsNow = d.jobs ? jobsSummary(d.jobs.days, P.from, P.to) : null;
+  const jobsBefore = d.jobs ? jobsSummary(d.jobs.days, Q.from, Q.to) : null;
+  const people = (d.staff?.cleaners || [])
+    .filter((c) => (c.worked || 0) > 0 || (c.clockHours || 0) > 0 || (c.terminationDate && c.terminationDate >= P.from && c.terminationDate <= P.to))
+    .map((c) => {
+      const scored = (c.s4 || 0) + (c.s3 || 0) + (c.s2 || 0) + (c.s1 || 0) + (c.s0 || 0);
+      const scoreAverage = scored ? r2((4 * (c.s4 || 0) + 3 * (c.s3 || 0) + 2 * (c.s2 || 0) + (c.s1 || 0)) / scored) : null;
+      const onJobs = c.clockHours ? pct(c.jobHours || 0, c.clockHours) : null;
+      const flags = [];
+      if ((c.late || 0) >= 3) flags.push(`Late ${c.late} days`);
+      if ((c.unexcused || 0) > 0) flags.push(`${c.unexcused} unexcused`);
+      if (onJobs != null && c.clockHours >= 20 && onJobs < 60) flags.push('Little paid time on jobs');
+      if (scored >= 3 && scoreAverage < 3.5) flags.push('Low scorecards');
+      if ((c.s1 || 0) + (c.s0 || 0) > 0) flags.push('Major concern');
+      return { name: c.name, hireDate: c.hireDate, terminationDate: c.terminationDate, worked: c.worked, late: c.late, off: c.off, unexcused: c.unexcused, jobs: c.jobs, jobHours: c.jobHours, clockHours: c.clockHours, onJobs, revenue: c.revenue, revPerClockHour: c.revPerClockHour, efficiency: c.efficiency, scorecards: scored, scoreAverage, concerns: (c.s2 || 0) + (c.s1 || 0) + (c.s0 || 0), productivity: c.productivity, flags };
+    })
+    .sort((a, b) => (b.clockHours || 0) - (a.clockHours || 0));
+  const left = people.filter((p) => p.terminationDate && p.terminationDate >= P.from && p.terminationDate <= P.to);
+  const yesterday = addDays(today, -1);
+  const jobsAll = d.jobs?.days || [];
+  const staffMonths = (d.staffMonths || []).map((m) => {
+    const s = staffSummary(m.cleaners);
+    const to = m.to < yesterday ? m.to : yesterday;
+    const j = jobsSummary(jobsAll, m.from, to);
+    return { label: m.label, from: m.from, partial: m.partial, cleaners: s.cleaners, paidHours: s.clockHours, jobHours: s.jobHours, onJobsShare: s.onJobsShare, perPaidHour: s.clockHours ? r2(j.revenue / s.clockHours) : null, late: s.late, scoreAverage: s.scoreAverage };
+  });
+  const firstWithData = staffMonths.findIndex((m) => m.paidHours);
+  const weeks = d.turnover?.weeks || [];
+  const latest = weeks.length ? weeks[weeks.length - 1] : null;
+  const cohorts = (d.cohorts?.months || []).filter((m) => m.hired).map((m) => ({ ...m, quit30Share: pct(m.quit30, m.hired), quit90Share: pct(m.quit90, m.hired), stayShare: pct(m.stillHere, m.hired) }));
+  const cohortTotal = cohorts.length ? { hired: sum(cohorts, (m) => m.hired), quit30: sum(cohorts, (m) => m.quit30), quit90: sum(cohorts, (m) => m.quit90), quitTotal: sum(cohorts, (m) => m.quitTotal), stillHere: sum(cohorts, (m) => m.stillHere) } : null;
+  if (cohortTotal) Object.assign(cohortTotal, { quit30Share: pct(cohortTotal.quit30, cohortTotal.hired), quit90Share: pct(cohortTotal.quit90, cohortTotal.hired), stayShare: pct(cohortTotal.stillHere, cohortTotal.hired) });
+  const out = {
+    now,
+    before,
+    perPaidHour: { now: jobsNow && now?.clockHours ? r2(jobsNow.revenue / now.clockHours) : null, before: jobsBefore && before?.clockHours ? r2(jobsBefore.revenue / before.clockHours) : null },
+    revenue: { now: jobsNow?.revenue ?? null, before: jobsBefore?.revenue ?? null },
+    mcTotals: d.staff?.mcTotals || null,
+    people,
+    left,
+    months: firstWithData > 0 ? staffMonths.slice(firstWithData) : staffMonths,
+    team: { period: turnoverSummary(weeks, P.from, P.to), headcountNow: latest?.end ?? null, rolling12: latest?.mma12 ?? null, rolling3: latest?.mma3 ?? null, months: turnoverByMonth(weeks, blocks).filter((m) => m.headcount != null) },
+    cohorts,
+    cohortTotal,
+  };
+  out.insights = cleanerInsights(out);
+  return out;
+}
+
+function cleanerInsights(o) {
+  const out = [];
+  const n = o.now;
+  if (n?.clockHours) out.push({ tone: n.onJobsShare < 75 ? 'warn' : 'info', text: `${plural(n.cleaners, 'cleaner')} were paid ${Math.round(n.clockHours).toLocaleString('en-US')} hours and spent ${Math.round(n.jobHours).toLocaleString('en-US')} of them on jobs (${n.onJobsShare}%). Each point more on jobs is about ${Math.round(n.clockHours / 100)} paid hours in a period like this.` });
+  if (o.cohortTotal?.hired >= 5 && o.cohortTotal.quit30Share >= 30) out.push({ tone: 'bad', text: `Of the ${o.cohortTotal.hired} cleaners hired since ${monthLabel(o.cohorts[0]?.month)}, ${o.cohortTotal.quit30} (${o.cohortTotal.quit30Share}%) left within 30 days and ${o.cohortTotal.stillHere} are still here. The first month (training, first teams, first pay) is where most are lost.` });
+  if (o.team.rolling12 != null) out.push({ tone: o.team.rolling12 >= 60 ? 'warn' : 'info', text: `MaidCentral's rolling turnover is ${o.team.rolling12}% a year${o.team.headcountNow != null ? ` with ${o.team.headcountNow} cleaners now` : ''}.` });
+  const lates = o.people.filter((p) => (p.late || 0) >= 3);
+  if (lates.length) out.push({ tone: 'warn', text: `${lates.length} cleaner${lates.length === 1 ? ' was' : 's were'} late 3 days or more: ${lates.slice(0, 4).map((p) => `${p.name} (${p.late})`).join(', ')}${lates.length > 4 ? ` and ${lates.length - 4} more` : ''}.` });
+  const low = o.people.filter((p) => p.flags.includes('Low scorecards') || p.flags.includes('Major concern'));
+  if (low.length) out.push({ tone: 'warn', text: `Scorecards to look at for ${low.slice(0, 4).map((p) => p.name).join(', ')}${low.length > 4 ? ` and ${low.length - 4} more` : ''}.` });
+  if (o.left.length) out.push({ tone: 'info', text: `${plural(o.left.length, 'cleaner')} left in this period.` });
+  return out;
+}
+
+export function buildQuality(d, { period: P, previous: Q }) {
+  const rows = d.consistency?.rows || [];
+  const c = (list) => {
+    const jobs = sum(list, (r) => r.jobs);
+    return { customers: list.length, jobs, sameTeam: pct(sum(list, (r) => r.byTeam), jobs), sameTime: pct(sum(list, (r) => r.atTime), jobs), onTime: pct(sum(list, (r) => r.onTime), jobs), cleanersPerCustomer: list.length ? r1(sum(list, (r) => r.uniqueTechs) / list.length) : null };
+  };
+  const teams = new Map();
+  for (const r of rows) for (const t of teamsOf(r.teams).length ? teamsOf(r.teams) : ['No team']) {
+    if (!teams.has(t)) teams.set(t, []);
+    teams.get(t).push(r);
+  }
+  const lowest = rows
+    .filter((r) => (r.jobs || 0) >= 3)
+    .map((r) => ({ customer: r.customer, home: r.home, frequency: r.frequency, teams: r.teams, jobs: r.jobs, sameTeam: pct(r.byTeam, r.jobs), sameTime: pct(r.atTime, r.jobs), onTime: pct(r.onTime, r.jobs), cleaners: r.uniqueTechs }))
+    .sort((a, b) => (a.sameTeam ?? 100) - (b.sameTeam ?? 100) || (b.cleaners || 0) - (a.cleaners || 0))
+    .slice(0, 40);
+  const jobsNow = d.jobs ? jobsSummary(d.jobs.days, P.from, P.to) : null;
+  const jobsBefore = d.jobs ? jobsSummary(d.jobs.days, Q.from, Q.to) : null;
+  const staffNow = d.staff ? staffSummary(d.staff.cleaners) : null;
+  const sc = d.scores || null;
+  const out = {
+    scores: sc && { now: sc.now, before: sc.before, followUp: (sc.followUp || []).slice(0, 50), themes: sc.themes || [], trend: sc.trend || [] },
+    consistency: rows.length ? { ...c(rows), byTeam: [...teams.entries()].map(([team, list]) => ({ team, ...c(list) })).sort((a, b) => b.customers - a.customers), lowest } : null,
+    jobs: { now: jobsNow, before: jobsBefore },
+    late: staffNow ? { days: staffNow.late, daysWorked: staffNow.daysWorked, share: pct(staffNow.late, staffNow.daysWorked) } : null,
+  };
+  out.insights = qualityInsights(out);
+  return out;
+}
+
+function qualityInsights(o) {
+  const out = [];
+  const s = o.scores?.now;
+  if (s?.responses) out.push({ tone: s.concernShare >= 5 ? 'warn' : 'good', text: `Scorecards average ${s.average} out of 4 from ${s.responses} answers (${s.responseRate}% of those sent); ${s.concernShare}% raised concerns.` });
+  const c = o.consistency;
+  if (c) {
+    out.push({ tone: c.sameTeam < 80 ? 'warn' : 'info', text: `Customers had their usual team on ${c.sameTeam}% of cleans and saw ${c.cleanersPerCustomer} different cleaners each on average. Customers who see the same faces stay longer.` });
+    if (c.onTime != null && c.onTime < 60) out.push({ tone: 'warn', text: `Only ${c.onTime}% of arrivals were inside the arrival window MaidCentral shows the customer.` });
+  }
+  if (o.jobs.now?.lockout?.n) out.push({ tone: 'info', text: `${plural(o.jobs.now.lockout.n, 'lock-out')} (${money(o.jobs.now.lockout.amount)}).` });
+  if (o.late?.share >= 5) out.push({ tone: 'warn', text: `Cleaners were late on ${o.late.share}% of days worked (${o.late.days} days).` });
+  return out;
+}
+
+// ---------- Loading a section ----------
+
+export const SECTIONS = ['overview', 'money', 'profit', 'sales', 'customers', 'cleaners', 'quality'];
+
+// One report that couldn't be read doesn't stop the others: it's listed in `problems`.
+async function attempt(problems, label, p) {
+  try {
+    return await p;
+  } catch (e) {
+    if (e?.code === 'expired' || e?.code === 'blocked') throw e;
+    problems.push({ report: label, message: e?.message || String(e) });
+    return null;
+  }
+}
+
+export async function reportSection(mc, section, q = {}) {
+  if (!SECTIONS.includes(section)) throw new McError('input', 'Unknown report.');
+  const today = localToday();
+  const yesterday = addDays(today, -1);
+  const P = periodOf(q, today);
+  const Q = previousPeriod(P.from, P.to);
+  const A = assumptionsOf(q);
+  const months = Number(q.months) === 12 ? 12 : 6;
+  const blocks = monthBlocks(today, months);
+  const ctx = { today, period: P, previous: Q, A, blocks, months };
+  const problems = [];
+  const t = (label, p) => attempt(problems, label, p);
+  const trendFrom = blocks[0].from;
+  const cancelRange = [minDate(Q.from, trendFrom), today];
+  const staffMonths = () => R.cleanerStatsByMonth(mc, blocks);
+  let body;
+  if (section === 'overview') {
+    const [jobs, staff, staffPrev, sales, salesPrev, cancels, future, turnover, scores, plan] = await Promise.all([
+      t('Job Count Status by Date', R.jobDays(mc, minDate(Q.from, P.from), P.to)),
+      t('Employee Stats', R.cleanerStats(mc, P.from, P.to)),
+      t('Employee Stats (period before)', R.cleanerStats(mc, Q.from, Q.to)),
+      t('Sales KPI', R.sales(mc, P.from, P.to)),
+      t('Sales KPI (period before)', R.sales(mc, Q.from, Q.to)),
+      t('Cancelled Service', R.cancellations(mc, ...cancelRange)),
+      t('Revenue Future', R.revenueFuture(mc)),
+      t('Employee Turnover Annual', R.turnoverWeeks(mc, addDays(today, -364), today)),
+      t('Scorecard Results', scorecards(mc, { from: P.from, to: P.to })),
+      t('Revenue Production Planning', R.planning(mc, today, addDays(today, 29))),
+    ]);
+    body = buildOverview({ jobs, staff, staffPrev, sales, salesPrev, cancels, future, turnover, scores, plan }, ctx);
+  } else if (section === 'money') {
+    const [jobs, staff, staffPrev, sm, byWeek, past, future, plan] = await Promise.all([
+      t('Job Count Status by Date', R.jobDays(mc, minDate(Q.from, trendFrom), P.to > yesterday ? P.to : yesterday)),
+      t('Employee Stats', R.cleanerStats(mc, P.from, P.to)),
+      t('Employee Stats (period before)', R.cleanerStats(mc, Q.from, Q.to)),
+      t('Employee Stats (by month)', staffMonths()),
+      t('Revenue by Week', R.recurringByWeek(mc)),
+      t('Revenue Past', R.revenuePast(mc)),
+      t('Revenue Future', R.revenueFuture(mc)),
+      t('Revenue Production Planning', R.planning(mc, today, addDays(today, 29))),
+    ]);
+    body = buildMoney({ jobs, staff, staffPrev, staffMonths: sm, byWeek, past, future, plan }, ctx);
+  } else if (section === 'profit') {
+    const [sets, staff] = await Promise.all([
+      t('Gross Profit by Service Set', R.serviceSets(mc, P.from, P.to)),
+      t('Employee Stats', R.cleanerStats(mc, P.from, P.to)),
+    ]);
+    body = buildProfit({ sets, staff }, ctx);
+  } else if (section === 'sales') {
+    const [sales, salesPrev, monthly] = await Promise.all([
+      t('Sales KPI', R.sales(mc, P.from, P.to)),
+      t('Sales KPI (period before)', R.sales(mc, Q.from, Q.to)),
+      t('Sales KPI (by month)', R.salesByMonth(mc, blocks)),
+    ]);
+    body = buildSales({ sales, salesPrev, months: monthly }, ctx);
+  } else if (section === 'customers') {
+    const [base, cancels, firsts, sets] = await Promise.all([
+      t('Customer Stats', R.customerBase(mc)),
+      t('Cancelled Service', R.cancellations(mc, ...cancelRange)),
+      t('First Time In Jobs', R.firstCleans(mc, minDate(Q.from, trendFrom), today)),
+      t('Gross Profit by Service Set (last 60 days)', R.serviceSets(mc, addDays(today, -60), yesterday)),
+    ]);
+    body = buildCustomers({ base, cancels, firsts, sets }, ctx);
+  } else if (section === 'cleaners') {
+    const [staff, staffPrev, sm, jobs, turnover, cohorts] = await Promise.all([
+      t('Employee Stats', R.cleanerStats(mc, P.from, P.to)),
+      t('Employee Stats (period before)', R.cleanerStats(mc, Q.from, Q.to)),
+      t('Employee Stats (by month)', staffMonths()),
+      t('Job Count Status by Date', R.jobDays(mc, minDate(Q.from, trendFrom), P.to > yesterday ? P.to : yesterday)),
+      t('Employee Turnover Annual', R.turnoverWeeks(mc, addDays(today, -364), today)),
+      t('Employee Turnover', R.turnoverCohorts(mc)),
+    ]);
+    body = buildCleaners({ staff, staffPrev, staffMonths: sm, jobs, turnover, cohorts }, ctx);
+  } else if (section === 'quality') {
+    const [scores, cons, jobs, staff] = await Promise.all([
+      t('Scorecard Results', scorecards(mc, { from: P.from, to: P.to })),
+      t('Consistency', R.consistency(mc, P.from, P.to)),
+      t('Job Count Status by Date', R.jobDays(mc, minDate(Q.from, P.from), P.to)),
+      t('Employee Stats', R.cleanerStats(mc, P.from, P.to)),
+    ]);
+    body = buildQuality({ scores, consistency: cons, jobs, staff }, ctx);
+  }
+  return { section, today, period: P, previous: Q, assumptions: A, months, ...body, problems, checked: [...R.lastChecks(mc).values()].sort((a, b) => a.name.localeCompare(b.name)) };
+}
+
+export const reportsStatus = (mc) => R.readingNow(mc);
