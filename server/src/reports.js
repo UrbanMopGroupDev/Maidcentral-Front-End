@@ -332,6 +332,134 @@ const groupEconomics = (rows, keysOf) => {
     .sort((a, b) => b.revenue - a.revenue);
 };
 
+// ---------- The recurring customer base, month by month ----------
+//
+// Is the recurring base growing or shrinking? Sales KPI's "sold" and "lost" can't say on their
+// own: a customer who changes frequency or price shows in MaidCentral as one service set
+// cancelled and another booked. So the base is counted directly: at each month end, the
+// customers (by name) with a recurring service set that had a visit in the 5 weeks before it
+// (done, skipped or booked: they're on the books), from Gross Profit by Service Set for those
+// weeks. 5 weeks covers every-4-weeks customers. Comparing one month end with the one before
+// shows who joined, who left, and how much the customers who stayed changed (price or
+// frequency), in weekly value (a $200 clean every 2 weeks is $100 a week).
+export const BASE_WINDOW = 35;
+
+// Recurring customers in a list of service sets: name key -> { customer, weekly, fee, frequency }.
+export function recurringMembers(sets) {
+  const m = new Map();
+  for (const s of sets || []) {
+    const interval = R.intervalOf(s.frequency);
+    const k = R.personKey(s.customer);
+    if (!interval || !k) continue;
+    const x = m.get(k) || { customer: s.customer, weekly: 0, sets: 0, fee: 0, frequency: s.frequency, teams: s.teams || null, zone: s.zone || null, source: s.source || null };
+    x.weekly += (s.fee || 0) / (interval / 7);
+    x.sets += 1;
+    if ((s.fee || 0) >= x.fee) Object.assign(x, { fee: s.fee || 0, frequency: s.frequency });
+    m.set(k, x);
+  }
+  for (const x of m.values()) x.weekly = r2(x.weekly);
+  return m;
+}
+
+// The dates the base is counted on: each month end of the trend, and yesterday for this month.
+export function basePoints(blocks, today) {
+  const yesterday = addDays(today, -1);
+  const out = [];
+  for (const b of blocks) {
+    const date = b.partial ? yesterday : b.to;
+    if (out.length && date <= out[out.length - 1].date) continue;
+    out.push({ label: b.partial ? `Now (${b.label.split(' ')[0]} ${Number(date.slice(8))})` : `End of ${b.label}`, month: b.label, date, partial: b.partial });
+  }
+  return out;
+}
+
+// Base counts and the change between one count and the next. points: [{ label, date, members }]
+export function baseTrend(points) {
+  const out = [];
+  let prev = null;
+  for (const p of points) {
+    const members = [...p.members.values()];
+    const weekly = sum(members, (x) => x.weekly);
+    const byFrequency = countBy(members, (x) => [x.frequency]).map(({ key, count }) => ({ frequency: key, customers: count }));
+    const row = { label: p.label, month: p.month, date: p.date, partial: p.partial, customers: p.members.size, weekly: r2(weekly), monthly: r2((weekly * 52) / 12), averageWeekly: members.length ? r2(weekly / members.length) : null, byFrequency };
+    if (prev) {
+      const joined = [...p.members.keys()].filter((k) => !prev.members.has(k));
+      const left = [...prev.members.keys()].filter((k) => !p.members.has(k));
+      const stayed = [...p.members.keys()].filter((k) => prev.members.has(k));
+      const change = (k) => p.members.get(k).weekly - prev.members.get(k).weekly;
+      const up = stayed.filter((k) => change(k) > 1);
+      const down = stayed.filter((k) => change(k) < -1);
+      const who = (map) => (k) => ({ customer: map.get(k).customer, frequency: map.get(k).frequency, fee: map.get(k).fee, weekly: map.get(k).weekly, teams: map.get(k).teams, source: map.get(k).source });
+      Object.assign(row, {
+        joined: joined.length,
+        left: left.length,
+        net: joined.length - left.length,
+        weeklyJoined: r2(sum(joined, (k) => p.members.get(k).weekly)),
+        weeklyLeft: r2(sum(left, (k) => prev.members.get(k).weekly)),
+        weeklyChanged: r2(sum(stayed, change)),
+        upgrades: up.length,
+        downgrades: down.length,
+        weeklyNet: r2(weekly - sum([...prev.members.values()], (x) => x.weekly)),
+        joinedList: joined.map(who(p.members)).sort((a, b) => b.weekly - a.weekly),
+        leftList: left.map(who(prev.members)).sort((a, b) => b.weekly - a.weekly),
+        changedList: [...up, ...down].map((k) => ({ ...who(p.members)(k), before: prev.members.get(k).weekly, beforeFrequency: prev.members.get(k).frequency, beforeFee: prev.members.get(k).fee, change: r2(change(k)) })).sort((a, b) => a.change - b.change),
+      });
+    }
+    out.push(row);
+    prev = p;
+  }
+  return out;
+}
+
+// From the first count to the last: the answer to "growing or shrinking?". `members`: the last
+// count's customers; `cancellations`: Cancelled Service rows covering the same months.
+export function baseSummary(trend, { members = null, cancellations = [] } = {}) {
+  const rows = (trend || []).filter((r) => r.customers > 0);
+  if (!rows.length) return null;
+  const first = rows[0];
+  const last = rows[rows.length - 1];
+  const steps = rows.slice(1);
+  if (!steps.length) return { first, last, months: rows };
+  return {
+    first: { label: first.label, month: first.month, date: first.date, customers: first.customers, weekly: first.weekly, monthly: first.monthly },
+    last: { label: last.label, date: last.date, customers: last.customers, weekly: last.weekly, monthly: last.monthly },
+    change: last.customers - first.customers,
+    changeShare: pct(last.customers - first.customers, first.customers),
+    weeklyChange: r2(last.weekly - first.weekly),
+    weeklyChangeShare: pct(last.weekly - first.weekly, first.weekly),
+    joined: sum(steps, (r) => r.joined),
+    left: sum(steps, (r) => r.left),
+    weeklyJoined: r2(sum(steps, (r) => r.weeklyJoined)),
+    weeklyLeft: r2(sum(steps, (r) => r.weeklyLeft)),
+    weeklyChanged: r2(sum(steps, (r) => r.weeklyChanged)),
+    upgrades: sum(steps, (r) => r.upgrades),
+    downgrades: sum(steps, (r) => r.downgrades),
+    averageJoined: r1(sum(steps, (r) => r.joined) / steps.length),
+    averageLeft: r1(sum(steps, (r) => r.left) / steps.length),
+    // Cancellations since the first count whose customer is still a recurring customer now
+    // (they changed service rather than leaving).
+    cancelledButStayed: members && cancellations.length ? (() => {
+      const since = cancellations.filter((x) => x.cancelledOn > first.date && x.cancelledOn <= last.date && R.intervalOf(x.frequency));
+      return { cancellations: since.length, stillCustomers: since.filter((x) => members.has(R.personKey(x.customer))).length };
+    })() : null,
+    months: rows,
+  };
+}
+
+function baseInsights(b) {
+  if (!b?.months || b.months.length < 2) return [];
+  const out = [];
+  const grew = b.change > 0;
+  out.push({
+    tone: b.change > 0 ? 'good' : b.change < 0 ? 'bad' : 'info',
+    tab: 'customers',
+    text: `The recurring customer base ${b.change === 0 ? 'held steady' : grew ? 'grew' : 'shrank'}: ${b.first.customers} recurring customers at the ${b.first.label.toLowerCase()}, ${b.last.customers} now (${b.change > 0 ? '+' : ''}${b.change}, ${b.changeShare > 0 ? '+' : ''}${b.changeShare}%). Their weekly value went from ${money(b.first.weekly)} to ${money(b.last.weekly)} (${b.weeklyChange >= 0 ? '+' : '−'}${money(b.weeklyChange)} a week).`,
+  });
+  out.push({ tone: 'info', tab: 'customers', text: `You are gaining as well as losing: ${b.joined} recurring customers joined and ${b.left} left since then (about ${b.averageJoined} joined and ${b.averageLeft} left a month). New ones brought +${money(b.weeklyJoined)} a week, the ones who left took −${money(b.weeklyLeft)}, and price and frequency changes for those who stayed ${b.weeklyChanged >= 0 ? 'added' : 'took'} ${money(b.weeklyChanged)} a week.` });
+  if (b.cancelledButStayed?.stillCustomers) out.push({ tone: 'info', tab: 'customers', text: `${b.cancelledButStayed.stillCustomers} of the ${b.cancelledButStayed.cancellations} recurring cancellations since then were customers who are still recurring today: they changed their service (frequency, home or price) rather than leaving.` });
+  return out;
+}
+
 // ---------- Sections ----------
 
 export function buildOverview(d, { period: P, previous: Q, A, today }) {
@@ -349,7 +477,9 @@ export function buildOverview(d, { period: P, previous: Q, A, today }) {
   const latestTurnover = d.turnover?.weeks?.length ? d.turnover.weeks[d.turnover.weeks.length - 1] : null;
   const booked30 = d.plan ? capacitySummary(d.plan.days, today, addDays(today, 29)) : null;
   const scores = d.scores ? { now: d.scores.now, before: d.scores.before, followUp: d.scores.followUp?.length || 0 } : null;
+  const base = d.basePoints?.length ? baseSummary(baseTrend(d.basePoints), { members: d.basePoints[d.basePoints.length - 1].members, cancellations: d.cancels?.list || [] }) : null;
   const out = {
+    base: base && { ...base, months: base.months.map(({ joinedList, leftList, changedList, ...r }) => r) },
     jobs: { now: jobsNow, before: jobsBefore },
     margin: { now: marginNow, before: marginBefore, gap: marginGap(marginNow, staffNow?.clockHours, A) },
     perPaidHour: { now: perHour(jobsNow, staffNow), before: perHour(jobsBefore, staffBefore) },
@@ -361,7 +491,7 @@ export function buildOverview(d, { period: P, previous: Q, A, today }) {
     booked30,
     scores,
   };
-  out.insights = overviewInsights(out, { A, cancelNow });
+  out.insights = [...baseInsights(base).slice(0, 2), ...overviewInsights(out, { A, cancelNow })];
   return out;
 }
 
@@ -648,6 +778,7 @@ export function buildCustomers(d, { period: P, previous: Q, blocks, today }) {
     return { label: b.label, from: b.from, to, partial: b.partial, newRecurring: n.recurring, newOneTime: n.oneTime, cancelled: c?.count ?? null, monthlyLost: c?.monthlyLost ?? null, monthlyGained: n.monthlyRecurring, net: c ? n.recurring - c.recurring : null };
   });
   const firstWithData = months.findIndex((m) => m.newRecurring || m.newOneTime || m.cancelled);
+  const recurringBase = d.basePoints?.length ? baseSummary(baseTrend(d.basePoints), { members: d.basePoints[d.basePoints.length - 1].members, cancellations: d.cancels?.list || [] }) : null;
   // Top customers and how much of the revenue they bring.
   const byRevenue = [...base].filter((c) => (c.last12 || 0) > 0).sort((a, b) => b.last12 - a.last12);
   const total12 = sum(byRevenue, (c) => c.last12);
@@ -664,6 +795,7 @@ export function buildCustomers(d, { period: P, previous: Q, blocks, today }) {
   for (const v of newNow.list) src(lookup(v.customer)[0]?.source || 'Not set').newNow += 1;
   for (const x of cancelNow?.list || []) src(x.source || 'Not set').cancelledNow += 1;
   const out = {
+    recurringBase,
     base: { customers: base.length, booked: booked.length, cleanedLast90: recent.length, revenue12: r2(total12), averagePerCustomer: byRevenue.length ? r2(total12 / byRevenue.length) : null, topTenShare: pct(sum(topTen, (c) => c.last12), total12), topTenCount: topTen.length },
     book,
     newCustomers: { now: { ...newNow, list: undefined }, before: { ...newBefore, list: undefined } },
@@ -677,7 +809,7 @@ export function buildCustomers(d, { period: P, previous: Q, blocks, today }) {
     top: byRevenue.slice(0, 25).map((c) => ({ name: c.name, source: c.source, startDate: c.startDate, last12: c.last12, allTime: c.allTime, lastCleaning: c.lastCleaning, nextCleaning: c.nextCleaning })),
     lists: { cancelled: cancelNow?.list || [], newCustomers: newNow.list },
   };
-  out.insights = customerInsights(out);
+  out.insights = [...baseInsights(recurringBase), ...customerInsights(out)];
   return out;
 }
 
@@ -847,9 +979,17 @@ export async function reportSection(mc, section, q = {}) {
   const trendFrom = blocks[0].from;
   const cancelRange = [minDate(Q.from, trendFrom), today];
   const staffMonths = () => R.cleanerStatsByMonth(mc, blocks);
+  // The recurring base at each month end (5 weeks of Gross Profit by Service Set before it).
+  const basePointsLoaded = async () => {
+    const points = basePoints(blocks, today);
+    const windows = await Promise.all(points.map((p) => t(`Gross Profit by Service Set (5 weeks to ${p.date})`, R.serviceSets(mc, addDays(p.date, -(BASE_WINDOW - 1)), p.date))));
+    const usable = points.map((p, i) => ({ ...p, members: windows[i] ? recurringMembers(windows[i].sets) : null })).filter((p) => p.members);
+    while (usable.length > 1 && !usable[0].members.size) usable.shift(); // before MaidCentral had any
+    return usable;
+  };
   let body;
   if (section === 'overview') {
-    const [jobs, staff, staffPrev, sales, salesPrev, cancels, cancelsNow, future, turnover, scores, plan] = await Promise.all([
+    const [jobs, staff, staffPrev, sales, salesPrev, cancels, cancelsNow, future, turnover, scores, plan, points] = await Promise.all([
       t('Job Count Status by Date', R.jobDays(mc, minDate(Q.from, P.from), P.to)),
       t('Employee Stats', R.cleanerStats(mc, P.from, P.to)),
       t('Employee Stats (period before)', R.cleanerStats(mc, Q.from, Q.to)),
@@ -861,8 +1001,9 @@ export async function reportSection(mc, section, q = {}) {
       t('Employee Turnover Annual', R.turnoverWeeks(mc, addDays(today, -364), today)),
       t('Scorecard Results', scorecards(mc, { from: P.from, to: P.to })),
       t('Revenue Production Planning', R.planning(mc, today, addDays(today, 29))),
+      basePointsLoaded(),
     ]);
-    body = buildOverview({ jobs, staff, staffPrev, sales, salesPrev, cancels, cancelsNow, future, turnover, scores, plan }, ctx);
+    body = buildOverview({ jobs, staff, staffPrev, sales, salesPrev, cancels, cancelsNow, future, turnover, scores, plan, basePoints: points }, ctx);
   } else if (section === 'money') {
     const [jobs, staff, staffPrev, sm, byWeek, past, future, plan] = await Promise.all([
       t('Job Count Status by Date', R.jobDays(mc, minDate(Q.from, trendFrom), P.to > yesterday ? P.to : yesterday)),
@@ -889,14 +1030,15 @@ export async function reportSection(mc, section, q = {}) {
     ]);
     body = buildSales({ sales, salesPrev, months: monthly }, ctx);
   } else if (section === 'customers') {
-    const [base, cancels, cancelsNow, firsts, sets] = await Promise.all([
+    const [base, cancels, cancelsNow, firsts, sets, points] = await Promise.all([
       t('Customer Stats', R.customerBase(mc)),
       t('Cancelled Service', R.cancellations(mc, ...cancelRange)),
       t('Cancelled Service (period)', R.cancellations(mc, P.from, P.to)),
       t('First Time In Jobs', R.firstCleans(mc, minDate(Q.from, trendFrom), today)),
       t('Gross Profit by Service Set (last 60 days)', R.serviceSets(mc, addDays(today, -60), yesterday)),
+      basePointsLoaded(),
     ]);
-    body = buildCustomers({ base, cancels, cancelsNow, firsts, sets }, ctx);
+    body = buildCustomers({ base, cancels, cancelsNow, firsts, sets, basePoints: points }, ctx);
   } else if (section === 'cleaners') {
     const [staff, staffPrev, sm, jobs, turnover, cohorts] = await Promise.all([
       t('Employee Stats', R.cleanerStats(mc, P.from, P.to)),
@@ -920,3 +1062,4 @@ export async function reportSection(mc, section, q = {}) {
 }
 
 export const reportsStatus = (mc) => R.readingNow(mc);
+export const reportsChecked = (mc) => [...R.lastChecks(mc).values()].sort((a, b) => a.name.localeCompare(b.name));

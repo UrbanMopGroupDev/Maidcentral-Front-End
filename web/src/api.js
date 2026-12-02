@@ -52,6 +52,7 @@ export const api = {
   conflicts: (q) => call('GET', `/api/conflicts?${new URLSearchParams(q)}`),
   reportSection: (section, q) => call('GET', `/api/reports/${encodeURIComponent(section)}?${new URLSearchParams(q)}`),
   reportsStatus: () => call('GET', '/api/reports/status'),
+  reportsChecked: () => call('GET', '/api/reports/checked'),
   searchAddress: (q) => call('GET', `/api/places/search?${new URLSearchParams({ q })}`),
   searchHomes: (q) => call('GET', `/api/places/homes?${new URLSearchParams({ q })}`),
   cleaners: () => call('GET', '/api/cleaners'),

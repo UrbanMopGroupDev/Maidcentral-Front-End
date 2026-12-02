@@ -167,7 +167,12 @@ browser ── /auth/*, /api/* ──> server (Express) ── your MaidCentral 
       that take longer than allowed; margin by frequency, zone, team and lead source.
     - Sales: leads, quotes, sales, recurring sold and lost (weekly value), by lead source,
       by person, by month, and the period's sales and losses.
-    - Customers: booked, new (first cleans), cancelled with reasons and how long they'd
+    - Customers: is the recurring base growing? The recurring customers at each month end
+      (a recurring service with a visit in the 5 weeks before it, from Gross Profit by
+      Service Set), who joined and who left between month ends, and the weekly value of
+      price and frequency changes for those who stayed (a customer who changes service is
+      one customer here, though MaidCentral records a cancelled service set and a new one).
+      Then booked, new (first cleans), cancelled with reasons and how long they'd
       been customers, at risk now (recurring, no next clean or a long gap), whether new
       recurring customers stay, by lead source, top customers.
     - Cleaners: each cleaner's days, lates, hours on jobs vs paid, revenue, scorecards and
@@ -183,7 +188,7 @@ browser ── /auth/*, /api/* ──> server (Express) ── your MaidCentral 
     Stats, Consistency, Employee Stats (with people who left), Employee Turnover (and
     Annual), First Time In Jobs, Scorecard Results. Where MaidCentral works a number out, its
     figure is used. Reports for periods already over are kept for 6 hours, the rest for 10
-    minutes, at most 3 read at a time; a report that can't be read is listed and the rest
+    minutes, at most 4 read at a time; a report that can't be read is listed and the rest
     still show. Not used: Customer Income (it appears to count moved visits twice, so it runs
     above the cleans done), Customer Retention (its results need a form
     post; Customer Stats covers it), Spotlight (no goals set in MaidCentral), Employee

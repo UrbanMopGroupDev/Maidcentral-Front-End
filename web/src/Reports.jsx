@@ -91,6 +91,7 @@ export default function Reports({ onError }) {
   }, [r.loading, section]);
   const setNum = (k) => (e) => setA({ ...A, [k]: e.target.value === '' ? '' : Number(e.target.value) });
   const View = section ? VIEWS[section] : null;
+  const checked = useLoad(() => (tab === 'explain' ? api.reportsChecked() : Promise.resolve(null)), `checked|${tab}`, onError);
   const dim = r.loading && d;
 
   return (
@@ -150,7 +151,7 @@ export default function Reports({ onError }) {
           <View d={d} A={d.assumptions} onTab={setTab} />
         </div>
       )}
-      {tab === 'explain' && <Explain data={lastData} A={{ ...DEFAULTS, ...sentA }} />}
+      {tab === 'explain' && <Explain data={checked.data?.checked?.length ? checked.data : lastData} A={{ ...DEFAULTS, ...sentA }} />}
     </>
   );
 }

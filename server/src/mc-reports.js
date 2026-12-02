@@ -5,7 +5,7 @@
 //
 // Parsers are pure (html or JSON -> plain data) and exported for tests. Loaders keep a copy
 // per person: reports for periods already over for 6 hours, the rest for 10 minutes
-// (FRESH in cache.js), and read at most 3 reports at a time (they're heavy pages).
+// (FRESH in cache.js), and read at most 4 reports at a time (they're heavy pages).
 //
 // Reports read (MaidCentral menu: Reports):
 //   Job Count Status by Date     jobs and dollars per day by status (done, skipped…)
@@ -502,7 +502,7 @@ const queues = new WeakMap();
 const progress = new WeakMap();
 const checks = new WeakMap();
 
-// At most 3 report pages at a time per person.
+// At most 4 report pages at a time per person.
 function limited(mc, fn) {
   if (!queues.has(mc)) queues.set(mc, { active: 0, waiting: [] });
   const q = queues.get(mc);
@@ -517,7 +517,7 @@ function limited(mc, fn) {
           q.waiting.shift()?.();
         });
     };
-    if (q.active < 3) run();
+    if (q.active < 4) run();
     else q.waiting.push(run);
   });
 }

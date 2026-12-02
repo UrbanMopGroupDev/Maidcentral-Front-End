@@ -5,7 +5,7 @@ import * as P from './fixtures/mc-pages.js';
 import {
   previousPeriod, monthBlocks, periodOf, assumptionsOf, grossMargin, marginGap, jobsSummary, staffSummary, tenureOf, cancellationSummary,
   recurringBook, setEconomics, turnoverSummary, capacitySummary, buildOverview, buildCustomers, buildSales, buildCleaners, buildQuality, buildProfit,
-  reportSection, DEFAULT_ASSUMPTIONS,
+  reportSection, DEFAULT_ASSUMPTIONS, recurringMembers, basePoints, baseTrend, baseSummary,
 } from '../src/reports.js';
 
 const TODAY = '2026-12-02';
@@ -227,4 +227,26 @@ test('a section reads MaidCentral once per report and lists a report it could no
   assert.deepEqual(r.problems.map((p) => p.report), ['Gross Profit by Service Set']);
   assert.equal(r.totals.sets, 0);
   await assert.rejects(reportSection(mc, 'nope', {}), /Unknown report/);
+});
+
+test('the recurring base at each month end: who joined, who left, and changes for those who stayed', () => {
+  const set = (customer, frequency, fee) => ({ customer, frequency, fee });
+  const jul = recurringMembers([set('Example, Ada', 'Every Two Weeks', 200), set('Example, Bo', 'Every Four Weeks', 280), set('Example, Cy', 'Every Two Weeks', 180), set('Example, Ed', 'Single', 300)]);
+  assert.deepEqual([...jul.keys()].length, 3, 'one-time cleans are not part of the recurring base');
+  assert.equal(jul.get('ada example').weekly, 100);
+  // August: Bo left; Di and Flo joined; Ada moved from every 2 weeks to every 4 weeks (a new
+  // service set in MaidCentral: a "loss" and a "sale" there, the same customer here).
+  const aug = recurringMembers([set('Ada Example', 'Every Four Weeks', 240), set('Cy Example', 'Every Two Weeks', 180), set('Di Example', 'Every Two Weeks', 220), set('Flo Example', 'Every Week', 150)]);
+  const trend = baseTrend([{ label: 'End of Jul 2026', date: '2026-07-31', members: jul }, { label: 'End of Aug 2026', date: '2026-08-31', members: aug }]);
+  const a = trend[1];
+  assert.deepEqual([a.customers, a.joined, a.left, a.net, a.weeklyJoined, a.weeklyLeft, a.weeklyChanged, a.downgrades], [4, 2, 1, 1, 260, 70, -40, 1]);
+  assert.deepEqual(a.changedList.map((x) => [x.customer, x.beforeFrequency, x.frequency, x.change]), [['Ada Example', 'Every Two Weeks', 'Every Four Weeks', -40]]);
+  const b = baseSummary(trend, { members: aug, cancellations: [{ customer: 'Example, Ada', cancelledOn: '2026-08-10', frequency: 'Every Two Weeks' }, { customer: 'Example, Bo', cancelledOn: '2026-08-12', frequency: 'Every Four Weeks' }] });
+  assert.deepEqual([b.first.customers, b.last.customers, b.change, b.changeShare, b.joined, b.left, b.weeklyChange], [3, 4, 1, 33.3, 2, 1, 150]);
+  assert.deepEqual(b.cancelledButStayed, { cancellations: 2, stillCustomers: 1 }, 'Ada cancelled a service but is still a recurring customer');
+});
+
+test('month ends counted on, and this month up to yesterday', () => {
+  assert.deepEqual(basePoints(monthBlocks('2026-12-02', 3), '2026-12-02').map((p) => [p.label, p.date]), [['End of Oct 2026', '2026-10-31'], ['End of Nov 2026', '2026-11-30'], ['Now (Dec 1)', '2026-12-01']]);
+  assert.deepEqual(basePoints(monthBlocks('2026-12-01', 2), '2026-12-01').map((p) => p.date), ['2026-11-30'], 'on the 1st, "now" is the month end already counted');
 });

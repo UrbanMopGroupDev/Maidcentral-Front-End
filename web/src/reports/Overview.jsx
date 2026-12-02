@@ -13,9 +13,11 @@ export default function Overview({ d, A, onTab }) {
   const c = d.cancellations.now;
   const cb = d.cancellations.before;
   const sc = d.scores?.now;
+  const base = d.base;
   return (
     <>
       <Kpis>
+        {base?.last && <Kpi label="Recurring customers" value={num(base.last.customers)} now={base.last.customers} before={base.first.customers} vs={`end of ${base.first.month || base.first.label}`} tone={base.change < 0 ? 'bad' : base.change > 0 ? 'ok' : ''} help="Customers with a recurring service that had a visit in the last 5 weeks, against the first month end shown. The Customers tab has who joined and who left." hint={base.joined != null ? `+${base.joined} joined · −${base.left} left · ${$(base.last.weekly)}/wk` : null} />}
         <Kpi label="Revenue" value={$(j?.revenue)} now={j?.revenue} before={jb?.revenue} help="Cleans marked Completed or Closed in MaidCentral (its Job Count report), at their price." hint={j ? `${num(j.cleans)} cleans · avg ${$(j.avgClean)}` : null} />
         <Kpi label="Gross margin (est.)" value={pct(m?.margin)} now={m?.margin} before={mb?.margin} kind="pct" tone={m?.margin != null && m.margin < A.targetMargin ? 'warn' : ''} help="Revenue minus paid hours × your wage and the supplies & fees share, from Cost assumptions." hint={m ? `gross profit ${$(m.profit)} · target ${A.targetMargin}%` : 'needs Employee Stats'} />
         <Kpi label="Revenue per paid hour" value={$2(d.perPaidHour.now)} now={d.perPaidHour.now} before={d.perPaidHour.before} tone={d.perPaidHour.now != null && d.perPaidHour.now < A.targetRate ? 'warn' : ''} help="Revenue ÷ cleaners' clocked hours (MaidCentral's Employee Stats), driving and gaps included." hint={st ? `${num(st.clockHours)} paid hours · target ${$(A.targetRate)}` : null} />

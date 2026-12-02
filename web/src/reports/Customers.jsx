@@ -2,6 +2,7 @@
 // customers stay, where customers come from, and the top customers.
 import { Kpi, Kpis, Insights, SectionTitle, BarChart, Charts, Table, HBars, $, pct, num, fmtDate } from './ui.jsx';
 import { Card } from '../ui.jsx';
+import RecurringBase from './Base.jsx';
 
 export default function Customers({ d }) {
   const c = d.cancellations.now;
@@ -11,6 +12,9 @@ export default function Customers({ d }) {
   const months = d.months || [];
   return (
     <>
+      <RecurringBase b={d.recurringBase} />
+      <Insights items={d.insights} />
+      <SectionTitle>In this period</SectionTitle>
       <Kpis>
         <Kpi label="Customers booked" value={num(d.base.booked)} noChange help="Customers with a next clean booked (MaidCentral's Customer Stats)." hint={`${num(d.base.cleanedLast90)} cleaned in the last 90 days`} />
         <Kpi label="New customers" value={num(n.total)} now={n.total} before={nb.total} help="First cleans in the period (MaidCentral's First Time In Jobs)." hint={`${n.recurring} recurring · ${n.oneTime} one-time`} />
@@ -21,7 +25,6 @@ export default function Customers({ d }) {
         <Kpi label="Recurring book" value={d.book ? `${$(d.book.monthly)}/mo` : '–'} noChange help="Recurring customers cleaned in the last 60 days, at their current price and frequency." hint={d.book ? `${num(d.book.sets)} recurring · avg ${$(d.book.averageFee)}` : null} />
         <Kpi label="Revenue per customer" value={$(d.base.averagePerCustomer)} noChange help="Last 12 months' revenue ÷ customers with any (MaidCentral's Customer Stats)." hint={`top 10% bring ${pct(d.base.topTenShare, 0)}`} />
       </Kpis>
-      <Insights items={d.insights} />
 
       <Table
         title="At risk now"
