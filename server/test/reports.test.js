@@ -93,6 +93,12 @@ test('cancellations: tenure, reasons, value lost a month, teams split', () => {
   assert.deepEqual(s.teams, [{ team: 'Blue', count: 3 }, { team: 'Grey', count: 1 }]);
   assert.deepEqual(s.reasons.map((r) => [r.reason, r.count, r.tenures['< 3 months']]), [['Moving', 1, 0], ['Other', 1, 0], ['Price', 1, 1]]);
   assert.equal(s.list[0].customer, 'Cy Example', 'newest first');
+  // With MaidCentral's own tables for the period, its buckets, teams and 60-day count are used.
+  const own = cancellationSummary(list, '2026-11-01', '2026-11-30', { buckets: ['< 3 Months', '3-6 Months'], reasons: [{ reason: 'Price', count: 2, tenures: { '< 3 Months': 2, '3-6 Months': 0 } }, { reason: 'Other', count: 1, tenures: { '< 3 Months': 0, '3-6 Months': 1 } }], teams: [{ team: 'Grey', count: 1 }, { team: 'Blue', count: 2 }], within60: 4 });
+  assert.deepEqual([own.early, own.within60, own.tenureSource], [2, 4, 'MaidCentral']);
+  assert.deepEqual(own.tenures, [{ tenure: '< 3 Months', count: 2 }, { tenure: '3-6 Months', count: 1 }]);
+  assert.deepEqual(own.teams.map((t) => t.team), ['Blue', 'Grey']);
+  assert.deepEqual(own.reasons.map((r) => [r.reason, r.share]), [['Price', 66.7], ['Other', 33.3]]);
 });
 
 test('the recurring book and each service set\'s economics', () => {
@@ -108,7 +114,7 @@ test('the recurring book and each service set\'s economics', () => {
   // 5 h a visit x 1.4 paid x $24 = $168 labour a visit; at 40% margin and 6% fees: 168 / 0.54 = $311.11 -> $315.
   assert.deepEqual([ada.visits, ada.labourHours, ada.perVisitHours, ada.overAllowed, ada.perLabourHour, ada.labour, ada.suggested, ada.increase], [2, 10, 5, 1, 40, 336, 315, 115]);
   assert.equal(ada.margin, -0.0 + Math.round(((400 - 336 - 24) / 400) * 1000) / 10);
-  assert.equal(e[1].labourHours, 8, 'closed visits count at the average labour of completed ones');
+  assert.deepEqual([e[1].visits, e[1].labourHours], [1, 4], "MaidCentral's closed cleans are completed ones already closed out: not counted twice");
   const p = buildProfit({ sets: { sets }, staff: { cleaners: [cleaner('Ada Example', { jobHours: 100, clockHours: 140 })] } }, { period: { from: '2026-11-01', to: '2026-11-30' }, A });
   assert.equal(p.paidFactor, 1.4);
   assert.deepEqual(p.review.map((r) => r.customer), ['Ada Example', 'Bo Example'].filter((n) => p.review.some((r) => r.customer === n)));

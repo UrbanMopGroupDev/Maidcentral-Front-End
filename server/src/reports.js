@@ -181,7 +181,9 @@ const countBy = (list, keysOf) => {
 };
 const NO_REASON = /^(other|not given|none|n\/a)$/i;
 
-export function cancellationSummary(list, from, to) {
+// `mc`: MaidCentral's own summary of the same period (Cancelled Service read for exactly it):
+// its reasons by tenure, teams and 60-day count are used as they are.
+export function cancellationSummary(list, from, to, mc = null) {
   const inP = (list || []).filter((x) => x.cancelledOn >= from && x.cancelledOn <= to).sort((a, b) => b.cancelledOn.localeCompare(a.cancelledOn));
   const recurring = inP.filter((x) => R.intervalOf(x.frequency));
   const withTenure = inP.map((x) => ({ ...x, tenure: tenureOf(x.clientSince, x.cancelledOn), monthlyValue: r2((x.billRate || 0) * R.visitsPerMonth(x.frequency)) }));
@@ -192,17 +194,20 @@ export function cancellationSummary(list, from, to) {
     tenures: Object.fromEntries(TENURES.map((b) => [b, withTenure.filter((x) => x.reason === key && x.tenure === b).length])),
   }));
   const scored = inP.filter((x) => x.lastScore != null);
+  const own = mc?.reasons?.length ? mc : null;
+  const total = own ? sum(own.reasons, (r) => r.count) : inP.length;
   return {
     count: inP.length,
     recurring: recurring.length,
     monthlyLost: r2(sum(withTenure, (x) => x.monthlyValue)),
-    early: withTenure.filter((x) => x.tenure === '< 3 months').length,
-    within60: inP.filter((x) => x.within60).length,
+    early: own ? sum(own.reasons, (r) => r.tenures[own.buckets[0]] || 0) : withTenure.filter((x) => x.tenure === '< 3 months').length,
+    within60: own?.within60 ?? inP.filter((x) => x.within60).length,
     noReason: inP.filter((x) => NO_REASON.test(x.reason)).length,
     lastScoreAverage: scored.length ? r2(sum(scored, (x) => x.lastScore) / scored.length) : null,
-    reasons,
-    tenures: TENURES.map((b) => ({ tenure: b, count: withTenure.filter((x) => x.tenure === b).length })),
-    teams: countBy(inP, (x) => (teamsOf(x.teams).length ? teamsOf(x.teams) : ['No team'])).map(({ key, count }) => ({ team: key, count })),
+    tenureSource: own ? 'MaidCentral' : 'client since',
+    reasons: own ? own.reasons.map((r) => ({ reason: r.reason, count: r.count, share: pct(r.count, total), tenures: r.tenures })).sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason)) : reasons,
+    tenures: own ? own.buckets.map((b) => ({ tenure: b, count: sum(own.reasons, (r) => r.tenures[b] || 0) })) : TENURES.map((b) => ({ tenure: b, count: withTenure.filter((x) => x.tenure === b).length })),
+    teams: own?.teams?.length ? [...own.teams].sort((a, b) => b.count - a.count) : countBy(inP, (x) => (teamsOf(x.teams).length ? teamsOf(x.teams) : ['No team'])).map(({ key, count }) => ({ team: key, count })),
     sources: countBy(inP, (x) => [x.source || 'Not set']).map(({ key, count }) => ({ source: key, count })),
     frequencies: countBy(inP, (x) => [x.frequency || 'Not set']).map(({ key, count }) => ({ frequency: key, count })),
     list: withTenure,
@@ -278,9 +283,10 @@ export function marginGap(m, paidHours, A) {
 export function setEconomics(sets, A, paidFactor = 1) {
   const keep = Math.max(1 - A.variable / 100 - A.targetMargin / 100, 0.05);
   return (sets || []).map((s) => {
-    const visits = (s.complete || 0) + (s.closed || 0);
-    const perVisit = s.avgLaborHours > 0 ? s.avgLaborHours : s.complete > 0 && s.laborHours > 0 ? s.laborHours / s.complete : null;
-    const labourHours = perVisit ? perVisit * visits : 0;
+    // "Closed Jobs" are completed cleans that have been closed out (a part of "Complete Jobs").
+    const visits = s.complete || 0;
+    const perVisit = s.avgLaborHours > 0 ? s.avgLaborHours : visits > 0 && s.laborHours > 0 ? s.laborHours / visits : null;
+    const labourHours = s.laborHours > 0 ? s.laborHours : perVisit ? perVisit * visits : 0;
     const revenue = s.revenue || 0;
     const labour = labourHours * paidFactor * labourRate(A);
     const variable = revenue * (A.variable / 100);
@@ -334,12 +340,12 @@ export function buildOverview(d, { period: P, previous: Q, A, today }) {
   const marginNow = jobsNow && staffNow?.clockHours ? grossMargin(jobsNow.revenue, staffNow.clockHours, A) : null;
   const marginBefore = jobsBefore && staffBefore?.clockHours ? grossMargin(jobsBefore.revenue, staffBefore.clockHours, A) : null;
   const perHour = (j, s) => (j && s?.clockHours ? r2(j.revenue / s.clockHours) : null);
-  const cancelNow = d.cancels ? cancellationSummary(d.cancels.list, P.from, P.to) : null;
+  const cancelNow = d.cancelsNow ? cancellationSummary(d.cancelsNow.list, P.from, P.to, d.cancelsNow.summary) : d.cancels ? cancellationSummary(d.cancels.list, P.from, P.to) : null;
   const cancelBefore = d.cancels ? cancellationSummary(d.cancels.list, Q.from, Q.to) : null;
   const ahead = d.future ? nextWeek(d.future.days) : null;
   const team = d.turnover ? turnoverSummary(d.turnover.weeks, P.from, P.to) : null;
   const latestTurnover = d.turnover?.weeks?.length ? d.turnover.weeks[d.turnover.weeks.length - 1] : null;
-  const capacity = d.plan ? capacitySummary(d.plan.days, today, addDays(today, 6)) : null;
+  const booked30 = d.plan ? capacitySummary(d.plan.days, today, addDays(today, 29)) : null;
   const scores = d.scores ? { now: d.scores.now, before: d.scores.before, followUp: d.scores.followUp?.length || 0 } : null;
   const out = {
     jobs: { now: jobsNow, before: jobsBefore },
@@ -350,7 +356,7 @@ export function buildOverview(d, { period: P, previous: Q, A, today }) {
     cancellations: { now: cancelNow && { ...cancelNow, list: undefined, reasons: undefined }, before: cancelBefore && { count: cancelBefore.count, monthlyLost: cancelBefore.monthlyLost, early: cancelBefore.early } },
     ahead,
     team: team && { ...team, latest12: latestTurnover?.mma12 ?? null, headcountNow: latestTurnover?.end ?? null },
-    capacity,
+    booked30,
     scores,
   };
   out.insights = overviewInsights(out, { A, cancelNow });
@@ -379,7 +385,6 @@ function overviewInsights(o, { A, cancelNow }) {
     const ch = o.ahead.revenue - o.ahead.weekAgo;
     if (Math.abs(ch) / o.ahead.weekAgo >= 0.02) out.push({ tone: ch < 0 ? 'warn' : 'good', tab: 'money', text: `The next 7 days are booked at ${money(o.ahead.revenue)}, ${money(ch)} ${ch < 0 ? 'less' : 'more'} than the same days looked a week ago.` });
   }
-  if (o.capacity?.openHours >= 8) out.push({ tone: 'info', tab: 'money', text: `${Math.round(o.capacity.openHours)} cleaner-hours on the schedule in the next 7 days have no job yet. Openings & sales shows where they are.` });
   if (o.team?.latest12 != null && o.team.latest12 >= 60) out.push({ tone: 'warn', tab: 'cleaners', text: `Cleaner turnover is running at ${o.team.latest12}% a year (MaidCentral's 12-month average)${o.team.terminated ? `; ${o.team.terminated} left in this period and ${o.team.hired} started` : ''}.` });
   const sc = o.scores?.now;
   if (sc?.responses) {
@@ -464,7 +469,6 @@ function moneyInsights(o, A) {
     const p = o.recurring.period;
     if (p.netWeekly) out.push({ tone: p.netWeekly < 0 ? 'bad' : 'good', text: `Recurring revenue ${p.netWeekly < 0 ? 'fell' : 'rose'} by ${money(p.netWeekly)} a week over the period: ${p.gained} recurring service${p.gained === 1 ? '' : 's'} gained (+${money(p.gainedWeekly)}/wk), ${p.lost} lost (−${money(p.lostWeekly)}/wk).` });
   }
-  if (o.plan?.next7?.openHours >= 8) out.push({ tone: 'info', text: `${Math.round(o.plan.next7.openHours)} scheduled cleaner-hours in the next 7 days have no job yet.` });
   return out;
 }
 
@@ -592,7 +596,7 @@ export function buildCustomers(d, { period: P, previous: Q, blocks, today }) {
   }
   const lookup = (name) => byKey.get(R.personKey(name)) || [];
   const isBooked = (name) => lookup(name).some((c) => c.nextCleaning && c.nextCleaning >= today);
-  const cancelNow = d.cancels ? cancellationSummary(d.cancels.list, P.from, P.to) : null;
+  const cancelNow = d.cancelsNow ? cancellationSummary(d.cancelsNow.list, P.from, P.to, d.cancelsNow.summary) : d.cancels ? cancellationSummary(d.cancels.list, P.from, P.to) : null;
   const cancelBefore = d.cancels ? cancellationSummary(d.cancels.list, Q.from, Q.to) : null;
   const firsts = d.firsts?.visits || [];
   const newIn = (from, to) => {
@@ -688,7 +692,10 @@ function customerInsights(o) {
     if (top && top.count >= 2) out.push({ tone: 'info', text: `The most common recorded reason for cancelling is ${top.reason.toLowerCase()} (${top.count} of ${c.count}).` });
     if (c.early) out.push({ tone: 'warn', text: `${c.early} cancellation${c.early === 1 ? '' : 's'} came from customers in their first 3 months${c.within60 ? ` (${c.within60} within 60 days)` : ''}.` });
   }
-  if (o.atRisk.length) out.push({ tone: 'warn', text: `${plural(o.atRisk.length, 'recurring customer has', 'recurring customers have')} no next clean booked or a long gap before it, worth about ${money(sum(o.atRisk, (x) => x.monthlyValue))} a month. A call now may keep them (list below).` });
+  if (o.atRisk.length) {
+    const raised = o.atRisk.filter((x) => x.priceRaised).length;
+    out.push({ tone: 'warn', text: `${plural(o.atRisk.length, 'recurring customer has', 'recurring customers have')} no next clean booked or a long gap before it, worth about ${money(sum(o.atRisk, (x) => x.monthlyValue))} a month${raised >= 2 ? `; ${raised} of them had a price rise in the last 90 days` : ''}. A call now may keep them (list below).` });
+  }
   const coh = o.cohorts.filter((x) => !x.partial && x.started >= 3);
   if (coh.length) {
     const avg = r1(sum(coh, (x) => x.retained) / coh.length);
@@ -840,19 +847,20 @@ export async function reportSection(mc, section, q = {}) {
   const staffMonths = () => R.cleanerStatsByMonth(mc, blocks);
   let body;
   if (section === 'overview') {
-    const [jobs, staff, staffPrev, sales, salesPrev, cancels, future, turnover, scores, plan] = await Promise.all([
+    const [jobs, staff, staffPrev, sales, salesPrev, cancels, cancelsNow, future, turnover, scores, plan] = await Promise.all([
       t('Job Count Status by Date', R.jobDays(mc, minDate(Q.from, P.from), P.to)),
       t('Employee Stats', R.cleanerStats(mc, P.from, P.to)),
       t('Employee Stats (period before)', R.cleanerStats(mc, Q.from, Q.to)),
       t('Sales KPI', R.sales(mc, P.from, P.to)),
       t('Sales KPI (period before)', R.sales(mc, Q.from, Q.to)),
       t('Cancelled Service', R.cancellations(mc, ...cancelRange)),
+      t('Cancelled Service (period)', R.cancellations(mc, P.from, P.to)),
       t('Revenue Future', R.revenueFuture(mc)),
       t('Employee Turnover Annual', R.turnoverWeeks(mc, addDays(today, -364), today)),
       t('Scorecard Results', scorecards(mc, { from: P.from, to: P.to })),
       t('Revenue Production Planning', R.planning(mc, today, addDays(today, 29))),
     ]);
-    body = buildOverview({ jobs, staff, staffPrev, sales, salesPrev, cancels, future, turnover, scores, plan }, ctx);
+    body = buildOverview({ jobs, staff, staffPrev, sales, salesPrev, cancels, cancelsNow, future, turnover, scores, plan }, ctx);
   } else if (section === 'money') {
     const [jobs, staff, staffPrev, sm, byWeek, past, future, plan] = await Promise.all([
       t('Job Count Status by Date', R.jobDays(mc, minDate(Q.from, trendFrom), P.to > yesterday ? P.to : yesterday)),
@@ -879,13 +887,14 @@ export async function reportSection(mc, section, q = {}) {
     ]);
     body = buildSales({ sales, salesPrev, months: monthly }, ctx);
   } else if (section === 'customers') {
-    const [base, cancels, firsts, sets] = await Promise.all([
+    const [base, cancels, cancelsNow, firsts, sets] = await Promise.all([
       t('Customer Stats', R.customerBase(mc)),
       t('Cancelled Service', R.cancellations(mc, ...cancelRange)),
+      t('Cancelled Service (period)', R.cancellations(mc, P.from, P.to)),
       t('First Time In Jobs', R.firstCleans(mc, minDate(Q.from, trendFrom), today)),
       t('Gross Profit by Service Set (last 60 days)', R.serviceSets(mc, addDays(today, -60), yesterday)),
     ]);
-    body = buildCustomers({ base, cancels, firsts, sets }, ctx);
+    body = buildCustomers({ base, cancels, cancelsNow, firsts, sets }, ctx);
   } else if (section === 'cleaners') {
     const [staff, staffPrev, sm, jobs, turnover, cohorts] = await Promise.all([
       t('Employee Stats', R.cleanerStats(mc, P.from, P.to)),

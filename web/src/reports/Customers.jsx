@@ -3,8 +3,6 @@
 import { Kpi, Kpis, Insights, SectionTitle, BarChart, Charts, Table, HBars, $, pct, num, fmtDate } from './ui.jsx';
 import { Card } from '../ui.jsx';
 
-const TENURES = ['< 3 months', '3–6 months', '6–12 months', '1–2 years', '2–5 years', '5+ years', 'Unknown'];
-
 export default function Customers({ d }) {
   const c = d.cancellations.now;
   const cb = d.cancellations.before;
@@ -46,7 +44,7 @@ export default function Customers({ d }) {
 
       {c && c.count > 0 && (
         <>
-          <SectionTitle help="From MaidCentral's Cancelled Service report. How long they'd been a customer is from 'Client since' to the cancellation.">Why customers cancel</SectionTitle>
+          <SectionTitle help="MaidCentral's Cancelled Service report, with its own reasons and how long the customer had been with you.">Why customers cancel</SectionTitle>
           <Charts>
             <Card title="How long they'd been a customer">
               <HBars rows={c.tenures.filter((x) => x.count)} value={(x) => x.count} label={(x) => x.tenure} format={(v) => num(v)} sub={(x) => pct((x.count / c.count) * 100, 0)} />
@@ -57,7 +55,7 @@ export default function Customers({ d }) {
           </Charts>
           <Table title="Reason by how long they'd been a customer" file="cancel-reasons" rows={c.reasons} sortBy="count" limit={20} cols={[
             { key: 'reason', label: 'Reason' },
-            ...TENURES.filter((b) => c.tenures.some((x) => x.tenure === b && x.count)).map((b) => ({ key: b, label: b, num: true, sort: (r) => r.tenures[b], format: (v, r) => r.tenures[b] || '–', csv: (v, r) => r.tenures[b] })),
+            ...c.tenures.filter((x) => x.count).map(({ tenure: b }) => ({ key: b, label: b, num: true, sort: (r) => r.tenures[b], format: (v, r) => r.tenures[b] || '–', csv: (v, r) => r.tenures[b] })),
             { key: 'count', label: 'Total', num: true },
             { key: 'share', label: 'Share', num: true, format: (v) => pct(v, 0) },
           ]} />
@@ -111,7 +109,7 @@ export default function Customers({ d }) {
         { key: 'customer', label: 'Customer' },
         { key: 'cancelledOn', label: 'Cancelled', format: (v) => fmtDate(v) },
         { key: 'reason', label: 'Reason' },
-        { key: 'tenure', label: 'Customer for', sort: (r) => r.clientSince },
+        { key: 'tenure', label: 'Customer for', sort: (r) => r.clientSince, format: (v) => (v && v !== 'Unknown' ? v : '–') },
         { key: 'frequency', label: 'Frequency' },
         { key: 'teams', label: 'Team' },
         { key: 'billRate', label: 'Price', num: true, format: (v) => $(v) },

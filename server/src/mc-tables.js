@@ -13,7 +13,8 @@ export function htmlRoot(html) {
 }
 
 // Rows of <tr> -> lines of cells, merged cells repeated where they reach.
-// Each cell: { text, th, spanned (a copy of a merged cell), cs, rs }.
+// Each cell: { text, th, spanned (a copy of a merged cell), cs, rs, mark (no text but an icon,
+// image or ticked box: MaidCentral shows some yes/no columns as a check mark) }.
 export function expandRows(trs) {
   const carry = []; // carry[col] = { cell, rowsLeft }
   const lines = [];
@@ -31,7 +32,8 @@ export function expandRows(trs) {
       takeCarry();
       const cs = span(el, 'colspan');
       const rs = span(el, 'rowspan');
-      const cell = { text: clean(el.text), th: el.tagName === 'TH', cs, rs, el };
+      const text = clean(el.text);
+      const cell = { text, th: el.tagName === 'TH', cs, rs, el, mark: !text && Boolean(el.querySelector?.('i, img, svg, .fa, .glyphicon, input[checked]')) };
       for (let k = 0; k < cs; k++) {
         line[c] = k ? { ...cell, spanned: true } : cell;
         if (rs > 1) carry[c] = { cell, rowsLeft: rs - 1 };
@@ -73,7 +75,8 @@ export function grid(table) {
     bodyTrs = bodyTrs.slice(lead.length);
   }
   const head = expandRows(headTrs);
-  const body = expandRows(bodyTrs).map((l) => l.map((c) => c.text));
+  const bodyLines = expandRows(bodyTrs);
+  const body = bodyLines.map((l) => l.map((c) => c.text));
   const foot = expandRows(directRows(tfoot)).map((l) => l.map((c) => c.text));
   const width = Math.max(0, ...head.map((l) => l.length), ...body.map((l) => l.length), ...foot.map((l) => l.length));
   const columns = Array.from({ length: width }, (_, j) => {
@@ -85,10 +88,12 @@ export function grid(table) {
     return parts.join(' › ');
   });
   const isTotal = (l) => /^(grand )?totals?:?$|^all$/i.test(l.find((t) => t) || '');
+  const keep = body.map((l) => !isTotal(l) && l.some((t) => t));
   return {
     id: table.getAttribute('id') || null,
     columns,
-    rows: body.filter((l) => !isTotal(l) && l.some((t) => t)),
+    rows: body.filter((_, i) => keep[i]),
+    marks: bodyLines.filter((_, i) => keep[i]).map((l) => l.map((c) => c.mark)),
     totals: [...body.filter(isTotal), ...foot.filter((l) => l.some((t) => t))],
     headRows: head.length,
   };
@@ -142,8 +147,15 @@ export function findColumn(columns, ...tests) {
   return -1;
 }
 
+// A yes/no cell: "Yes", "Y", "True", "1", "✓" (not "No", "0", "-").
+const yes = (s) => {
+  const t = clean(s).toLowerCase();
+  return Boolean(t) && !/^(no|n|false|0|-|–)$/.test(t);
+};
+
 // Rows as objects: { key: value } for the named columns. spec: { key: [test...] | {tests, as} }
-// with as = 'text' (default), 'number' or 'date'. Columns not found are reported in `missing`.
+// with as = 'text' (default), 'number', 'date' or 'flag' (yes/no, or a check mark). Columns
+// not found are reported in `missing`.
 export function readRows(g, spec) {
   const at = {};
   const missing = [];
@@ -152,13 +164,14 @@ export function readRows(g, spec) {
     at[key] = { i: findColumn(g.columns, ...tests), as: Array.isArray(s) ? 'text' : s.as || 'text', optional: !Array.isArray(s) && s.optional };
     if (at[key].i < 0 && !at[key].optional) missing.push(key);
   }
-  const value = (line, { i, as }) => {
+  const value = (line, { i, as }, marks) => {
     if (i < 0) return null;
     const t = line[i] ?? '';
     if (as === 'number') return toNumber(t);
     if (as === 'date') return toIsoDate(t);
+    if (as === 'flag') return yes(t) || Boolean(marks?.[i]);
     return clean(t) || null;
   };
-  const conv = (line) => Object.fromEntries(Object.entries(at).map(([k, a]) => [k, value(line, a)]));
-  return { rows: g.rows.map(conv), totals: g.totals.map(conv), missing };
+  const conv = (line, r, marks) => Object.fromEntries(Object.entries(at).map(([k, a]) => [k, value(line, a, marks?.[r])]));
+  return { rows: g.rows.map((line, r) => conv(line, r, g.marks)), totals: g.totals.map((line) => conv(line)), missing };
 }

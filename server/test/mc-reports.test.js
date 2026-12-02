@@ -20,7 +20,7 @@ test('frequencies, visits a month, names and dates', () => {
   assert.equal(dateOfLabel('Wed 12/2', TODAY), '2026-12-02');
   assert.equal(dateOfLabel('Tue 1/5', '2026-12-30'), '2027-01-05', 'next year when that is nearer');
   assert.equal(dateOfLabel('Mon 12/28', '2027-01-02'), '2026-12-28');
-  assert.deepEqual(['1/5', '1/5/2026', 'Jan 5', 'Week of Jan. 5', '2026-01-05', 'Week 2'].map((l) => weekStartOf(l, 2026)), ['2026-01-05', '2026-01-05', '2026-01-05', '2026-01-05', '2026-01-05', null]);
+  assert.deepEqual(['5-Jan', '1/5', '1/5/2026', 'Jan 5', 'Week of Jan. 5', '2026-01-05', 'Week 2'].map((l) => weekStartOf(l, 2026)), ['2026-01-05', '2026-01-05', '2026-01-05', '2026-01-05', '2026-01-05', '2026-01-05', null]);
   assert.deepEqual(monthsCovering('2026-10-15', '2026-12-02').map((m) => [m.key, m.from, m.to]), [['2026-10', '2026-10-01', '2026-10-31'], ['2026-11', '2026-11-01', '2026-11-30'], ['2026-12', '2026-12-01', '2026-12-31']]);
   assert.equal(usDate('2026-03-07'), '3/7/2026');
 });
@@ -47,10 +47,10 @@ test('Revenue Past and Future (Kiosk)', () => {
   assert.deepEqual(fut.days.map((d) => [d.date, d.revenue, d.revenueWeekAgo, d.jobs, d.jobsWeekAgo]), [['2026-12-02', 5174.5, 5469.5, 23, 24], ['2026-12-03', 4652, 4880, 22, 24]]);
 });
 
-test('Revenue by Week: counts and weekly dollars told apart, losses positive', () => {
-  const r = parseRecurringByWeek(P.byWeekPage([{ weekStart: '2026-11-02', gained: 3, gainedWeekly: 210.5, lost: 2, lostWeekly: 150 }, { weekStart: '2026-11-09', gained: 0, gainedWeekly: 0, lost: 1, lostWeekly: 87.5 }], 2026), TODAY);
+test('Revenue by Week ("28-Dec" labels): counts and weekly dollars told apart, losses positive', () => {
+  const r = parseRecurringByWeek(P.byWeekPage([{ weekStart: '2025-12-28', gained: 1, gainedWeekly: 90, lost: 0, lostWeekly: 0 }, { weekStart: '2026-01-04', gained: 0, gainedWeekly: 0, lost: 0, lostWeekly: 0 }, { weekStart: '2026-11-02', gained: 3, gainedWeekly: 210.5, lost: 2, lostWeekly: 150 }, { weekStart: '2026-11-09', gained: 0, gainedWeekly: 0, lost: 1, lostWeekly: 87.5 }], 2026), TODAY);
   assert.equal(r.year, 2026);
-  assert.deepEqual(r.weeks.map((w) => [w.weekStart, w.gained, w.gainedWeekly, w.lost, w.lostWeekly, w.net, w.netWeekly]), [['2026-11-02', 3, 210.5, 2, 150, 1, 60.5], ['2026-11-09', 0, 0, 1, 87.5, -1, -87.5]]);
+  assert.deepEqual(r.weeks.map((w) => [w.weekStart, w.gained, w.gainedWeekly, w.lost, w.lostWeekly, w.net, w.netWeekly]), [['2025-12-28', 1, 90, 0, 0, 1, 90], ['2026-01-04', 0, 0, 0, 0, 0, 0], ['2026-11-02', 3, 210.5, 2, 150, 1, 60.5], ['2026-11-09', 0, 0, 1, 87.5, -1, -87.5]], 'the first week starts in December of the year before');
   assert.deepEqual(r.missing, []);
 });
 
@@ -86,7 +86,7 @@ test('Sales KPI JSON', () => {
   assert.equal(s.items[1].customer, 'Bo Example');
 });
 
-test('Cancelled Service: the list, with tenure dates, last score and the 60-day mark', () => {
+test('Cancelled Service: the list (a check mark for 60 days), and MaidCentral\'s own summaries', () => {
   const r = parseCancellations(P.cancellationsPage([
     { customer: 'Example, Ada', source: 'Google', clientSince: '2026-09-01', cancelledOn: '2026-11-10', teams: 'Blue', frequency: 'Every Two Weeks', billRate: 200, reason: 'Price', avgScorecard: 90, lastScore: 3, within60: false },
     { customer: 'Example, Bo', source: 'Other', clientSince: null, cancelledOn: '2026-11-12', teams: 'Grey', frequency: 'Every Four Weeks', billRate: 250, reason: 'Other', within60: true, notes: 'Moving away' },
@@ -96,6 +96,10 @@ test('Cancelled Service: the list, with tenure dates, last score and the 60-day 
     ['Example, Ada', '2026-09-01', '2026-11-10', 200, 'Price', 3, false, 90],
     ['Example, Bo', null, '2026-11-12', 250, 'Other', null, true, null],
   ]);
+  assert.deepEqual(r.summary.buckets, ['< 3 Months', '3-6 Months', '6-12 Months', '1-2 Years', '2-5 Years', '5+ Years']);
+  assert.deepEqual(r.summary.reasons.map((x) => [x.reason, x.count, x.tenures['< 3 Months']]), [['Other', 1, 1], ['Price', 1, 1]], 'a blank client-since counts in MaidCentral\'s newest bucket');
+  assert.deepEqual(r.summary.teams, [{ team: 'Blue', count: 1 }, { team: 'Grey', count: 1 }]);
+  assert.equal(r.summary.within60, 1);
 });
 
 test('Customer Stats, Consistency, First Time In Jobs', () => {

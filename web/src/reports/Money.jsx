@@ -105,17 +105,16 @@ export default function Money({ d, A }) {
       {d.plan && (
         <>
           <Kpis>
+            <Kpi label="Booked, next 7 days" value={$(d.plan.next7.revenue)} noChange hint={`${num(d.plan.next7.jobs)} cleans · ${num(d.plan.next7.allowedHours)} allowed hours`} />
             <Kpi label="Booked, next 30 days" value={$(d.plan.next30.revenue)} noChange hint={`${num(d.plan.next30.jobs)} cleans · ${num(d.plan.next30.allowedHours)} allowed hours`} />
-            <Kpi label="Open hours, next 7 days" value={num(d.plan.next7.openHours)} noChange help="Cleaner-hours on the schedule with no job yet (MaidCentral's unused hours), on days the schedule is set." hint={`${d.plan.next7.staffedDays} days staffed so far`} />
-            <Kpi label="Schedule set until" value={fmtDay(d.plan.next30.lastStaffedDay)} noChange help="The last day in the next 30 with cleaners' hours on MaidCentral's schedule." />
+            <Kpi label="Average booked day, next 30" value={$(d.plan.next30.revenue / Math.max(1, d.plan.days.filter((x) => x.pendingJobs).length))} noChange hint={`${d.plan.days.filter((x) => x.pendingJobs).length} days with cleans`} />
           </Kpis>
-          <Table title="Next 30 days" help="MaidCentral's Revenue Production Planning: what's booked each day, its allowed hours, and the cleaner-hours on the schedule. Days without the schedule set show no scheduled hours yet; days with nothing booked are left out." file="next-30-days" rows={d.plan.days.filter((x) => x.pendingJobs || x.scheduledHours)} limit={14} cols={[
+          <Table title="Next 30 days" help="MaidCentral's Revenue Production Planning: the cleans and revenue booked each day and their allowed hours. Days with nothing booked are left out." file="next-30-days" rows={d.plan.days.filter((x) => x.pendingJobs)} limit={14} cols={[
             { key: 'date', label: 'Day', format: (v) => `${weekday(v)} ${fmtDay(v)}` },
             { key: 'pendingJobs', label: 'Cleans', num: true },
             { key: 'revenue', label: 'Booked', num: true, format: (v) => $(v) },
             { key: 'allowedHours', label: 'Allowed hours', num: true, format: (v) => num(v, 1) },
-            { key: 'scheduledHours', label: 'Scheduled hours', num: true, format: (v) => (v ? num(v, 1) : '–') },
-            { key: 'unusedHours', label: 'Open hours', num: true, format: (v, r) => (r.scheduledHours ? num(v, 1) : '–') },
+            { key: 'perClean', label: 'Avg clean', num: true, sort: (r) => (r.pendingJobs ? r.revenue / r.pendingJobs : null), format: (v, r) => $(r.pendingJobs ? r.revenue / r.pendingJobs : null), csv: (v, r) => (r.pendingJobs ? (r.revenue / r.pendingJobs).toFixed(2) : '') },
           ]} />
         </>
       )}

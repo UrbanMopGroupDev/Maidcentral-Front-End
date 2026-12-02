@@ -27,7 +27,7 @@ export default function Overview({ d, A, onTab }) {
         <Kpi label="Cancellations" value={num(c?.count)} now={c?.count} before={cb?.count} lowerIsBetter tone={c?.count > (cb?.count || 0) ? 'warn' : ''} help="Service sets cancelled in the period (MaidCentral's Cancelled Service report)." hint={c ? `${$(c.monthlyLost)} a month · ${c.early} in their first 3 months` : null} />
         <Kpi label="Cleaner turnover" value={pct(d.team?.latest12, 0)} noChange tone={d.team?.latest12 >= 60 ? 'warn' : ''} help="MaidCentral's rolling 12-month turnover (Employee Turnover Annual): people who left ÷ average headcount, per year." hint={d.team ? `${num(d.team.headcountNow)} cleaners now · +${num(d.team.hired)} / −${num(d.team.terminated)} in period` : null} />
         <Kpi label="Scorecards" value={sc?.average != null ? `${sc.average} / 4` : '–'} now={sc?.average} before={d.scores?.before?.average} help="Average customer scorecard (0–4) for cleans in the period." hint={sc ? `${num(sc.responses)} answers · ${pct(sc.concernShare, 0)} concerns` : null} />
-        <Kpi label="Open hours, next 7 days" value={num(d.capacity?.openHours)} noChange help="Cleaner-hours on the schedule with no job yet, on days the schedule is set (MaidCentral's Revenue Production Planning)." hint={d.capacity ? `${d.capacity.staffedDays} of 7 days staffed so far` : null} />
+        <Kpi label="Booked, next 30 days" value={$(d.booked30?.revenue)} noChange help="Everything booked from today for 30 days (MaidCentral's Revenue Production Planning)." hint={d.booked30 ? `${num(d.booked30.jobs)} cleans · ${num(d.booked30.allowedHours)} allowed hours` : null} />
       </Kpis>
       <Insights items={d.insights} onTab={onTab} />
       {d.ahead?.days?.length > 0 && (

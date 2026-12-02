@@ -65,7 +65,7 @@ export function byWeekPage(weeks, year) {
   return page(`<table><thead>${tr([th(String(year)), th(BRANCH, ' colspan="6"')])}${tr([th('Week Start'), th('Gain', ' colspan="2"'), th('Lost', ' colspan="2"'), th('Net', ' colspan="2"')])}</thead>
     <tbody>${weeks.map((w) => {
       const [, m, d] = w.weekStart.split('-').map(Number);
-      return tr([td(`${m}/${d}`), td(w.gained || ''), td(w.gained ? $(w.gainedWeekly) : ''), td(w.lost ? -w.lost : ''), td(w.lost ? $(-w.lostWeekly) : ''), td(w.gained - w.lost), td($(w.gainedWeekly - w.lostWeekly))]);
+      return tr([td(`${d}-${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1]}`), td(w.gained || ''), td(w.gained ? $(w.gainedWeekly) : ''), td(w.lost ? -w.lost : ''), td(w.lost ? $(-w.lostWeekly) : ''), td(w.gained - w.lost), td($(w.gainedWeekly - w.lostWeekly))]);
     }).join('')}</tbody></table>`);
 }
 
@@ -92,7 +92,7 @@ export function serviceSetsPage(sets) {
       'Current Rate Effective Date': us(s.rateDate), 'Current Base Fee': $(s.fee), 'Current Allowed Hrs': s.allowedHours.toFixed(2), 'Current Frequency': s.frequency,
       'Previous Rate Effective Date': us(s.prevRateDate), 'Previous Base Fee': s.prevFee ? $(s.prevFee) : '', 'Previous Allowed Hrs': s.prevFee ? s.allowedHours.toFixed(2) : '', 'Previous Frequency': s.prevFee ? s.frequency : '',
       'Complete Jobs': s.complete, 'Closed Jobs': s.closed, 'Pending Jobs': 12, 'Cancelled Jobs': s.cancelled || 0, 'Moved Jobs': 0, 'Lock Out Jobs': 0, 'Skipped Jobs': s.skipped || 0, 'Bumped Jobs': 0,
-      'Total Jobs': s.complete + s.closed + (s.skipped || 0) + (s.cancelled || 0), 'Redo Jobs': 0, Revenue: $(s.revenue), 'Total Labor Hrs': s.laborHours.toFixed(2), 'Avg Labor Hrs/Job': avg.toFixed(2),
+      'Total Jobs': s.complete + (s.skipped || 0) + (s.cancelled || 0), 'Redo Jobs': 0, Revenue: $(s.revenue), 'Total Labor Hrs': s.laborHours.toFixed(2), 'Avg Labor Hrs/Job': avg.toFixed(2),
       'Min Labor Hrs': (avg * 0.9).toFixed(2), 'Max Labor Hrs': (avg * 1.1).toFixed(2), 'Labor Hrs Variance': (avg * 0.2).toFixed(2), 'Rev/Labor Hr': $(s.laborHours ? s.revenue / s.laborHours : 0),
       'Quote Labor Hrs': '0.00', 'Wet Rooms': 0, 'Dry Rooms': 0, 'Other Rooms': 0, 'Total Rooms': 0, 'Home Sq Feet': s.sqft || '', 'Booked By': s.bookedBy || '',
     };
@@ -118,15 +118,22 @@ export function salesJson({ company, items = [], people = [], goal = 0 }) {
 }
 
 // Cancelled Service. list: [{ customer, source, clientSince, cancelledOn, teams, frequency, billRate, reason, avgScorecard, lastScore, within60, notes }]
+const MC_BUCKETS = [['< 3 Months', 3], ['3-6 Months', 6], ['6-12 Months', 12], ['1-2 Years', 24], ['2-5 Years', 60], ['5+ Years', Infinity]];
+const bucketOf = (x) => {
+  if (!x.clientSince) return '< 3 Months';
+  const months = (Date.parse(`${x.cancelledOn}T00:00:00Z`) - Date.parse(`${x.clientSince}T00:00:00Z`)) / 864e5 / 30.44;
+  return MC_BUCKETS.find(([, m]) => months < m)[0];
+};
 export function cancellationsPage(list) {
   const reasons = [...new Set(list.map((x) => x.reason))].sort();
   const teams = [...new Set(list.map((x) => x.teams))].sort();
-  const summary = `<table id="tblTicketSummary"><thead>${tr(['Reason', '< 3 Months', '3-6 Months', '6-12 Months', '1-2 Years', '2-5 Years', '5+ Years', 'Total', 'Percent'].map((h) => th(h)))}</thead>
-    <tbody>${reasons.map((r) => tr([td(r), td(0), td(0), td(0), td(0), td(0), td(0), td(list.filter((x) => x.reason === r).length), td(pctOf(list.filter((x) => x.reason === r).length, list.length))])).join('')}</tbody>
-    <tfoot>${tr([td(''), td(0), td(0), td(0), td(0), td(0), td(0), td(list.length), td('')])}</tfoot></table>`;
+  const n = (r, b) => list.filter((x) => (r == null || x.reason === r) && (b == null || bucketOf(x) === b)).length;
+  const summary = `<table id="tblTicketSummary"><thead>${tr(['Reason', ...MC_BUCKETS.map(([b]) => b), 'Total', 'Percent'].map((h) => th(h)))}</thead>
+    <tbody>${reasons.map((r) => tr([td(r), ...MC_BUCKETS.map(([b]) => td(n(r, b))), td(n(r)), td(pctOf(n(r), list.length))])).join('')}</tbody>
+    <tfoot>${tr([td(''), ...MC_BUCKETS.map(([b]) => td(n(null, b))), td(list.length), td('')])}</tfoot></table>`;
   const byTeam = `<table id="tblTeamSummary"><thead>${tr([th('Team'), th('Total'), th('Percent')])}</thead><tbody>${teams.map((t) => tr([td(t), td(list.filter((x) => x.teams === t).length), td('')])).join('')}</tbody><tfoot>${tr([td(''), td(list.length), td('')])}</tfoot></table>`;
   const cols = ['Customer', 'Lead Source', 'Scope Group', 'Client Since', 'Date of Cancellation', 'Default Team(s)', 'Frequency', 'Bill Rate', 'Reason', 'Avg. Scorecard', 'Last Scorecard', 'Cancelled within 60', 'Notes'];
-  const rows = list.map((x) => tr([td(x.customer), td(x.source), td('House Cleaning'), td(us(x.clientSince)), td(us(x.cancelledOn)), td(x.teams), td(x.frequency), td($(x.billRate)), td(x.reason), td(x.avgScorecard != null ? `${x.avgScorecard}%` : ''), td(x.lastScore != null ? `${x.lastScore} - Score` : ''), td(x.within60 ? 'Yes' : ''), td(x.notes || '')]));
+  const rows = list.map((x) => tr([td(x.customer), td(x.source), td('House Cleaning'), td(us(x.clientSince)), td(us(x.cancelledOn)), td(x.teams), td(x.frequency), td($(x.billRate)), td(x.reason), td(x.avgScorecard != null ? `${x.avgScorecard}%` : ''), td(x.lastScore != null ? `${x.lastScore} - Score` : ''), x.within60 ? '<td><i class="fa fa-check"></i></td>' : td(''), td(x.notes || '')]));
   return page(`<form action="/Report/CancelledService" method="post"></form>${summary}${byTeam}<table id="tblServiceSets"><thead>${tr(cols.map((c) => th(c)))}</thead><tbody>${rows.join('')}</tbody><tfoot>${tr([td(''), td(''), td(''), td(''), td(''), td(''), td(''), td('$212.17'), td(''), td('91%'), td('3.63'), td(list.filter((x) => x.within60).length), td('')])}</tfoot></table>`);
 }
 

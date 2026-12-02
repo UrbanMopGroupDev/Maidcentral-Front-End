@@ -73,13 +73,15 @@ export function dateOfLabel(label, today) {
 }
 
 const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
-// A week's start in Revenue by Week ("1/5/2026", "1/5", "Jan 5", "2026-01-05") -> ISO date.
+// A week's start in Revenue by Week ("28-Dec", "1/5/2026", "1/5", "Jan 5", "2026-01-05") -> ISO date.
 export function weekStartOf(label, year) {
   const t = clean(label);
   const full = toIsoDate(t);
   if (full) return full;
   let m = /(\d{1,2})\/(\d{1,2})/.exec(t);
   if (m) return `${year}-${pad(m[1])}-${pad(m[2])}`;
+  m = /^(\d{1,2})[-\s]([A-Za-z]{3})/.exec(t);
+  if (m && MONTHS[m[2].toLowerCase()]) return `${year}-${pad(MONTHS[m[2].toLowerCase()])}-${pad(m[1])}`;
   m = /([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})/.exec(t);
   if (m && MONTHS[m[1].toLowerCase()]) return `${year}-${pad(MONTHS[m[1].toLowerCase()])}-${pad(m[2])}`;
   return null;
@@ -176,6 +178,12 @@ export function parseRecurringByWeek(html, today) {
     net: v(l, nn),
     netWeekly: v(l, na),
   })).filter((w) => w.label);
+  // The year's first week can start in December of the year before ("28-Dec" in 2026).
+  for (let i = weeks.length - 2; i >= 0; i--) {
+    const a = weeks[i].weekStart;
+    const b = weeks[i + 1].weekStart;
+    if (a && b && a > b) weeks[i].weekStart = `${Number(a.slice(0, 4)) - 1}${a.slice(4)}`;
+  }
   const missing = [[gn, 'Gain'], [ln, 'Lost'], [nn, 'Net']].filter(([j]) => j == null).map(([, n]) => n);
   return { year, weeks, missing };
 }
@@ -306,10 +314,6 @@ export function parseSales(j) {
 }
 
 // Cancelled Service: every service set cancelled in the range, with its reason.
-const truthy = (s) => {
-  const t = clean(s).toLowerCase();
-  return Boolean(t) && !/^(no|n|false|0|-|–)$/.test(t);
-};
 export function parseCancellations(html) {
   const gs = grids(html);
   const g = gs.find((t) => t.id === 'tblServiceSets') || gs.find((t) => findColumn(t.columns, 'Date of Cancellation') >= 0);
@@ -326,16 +330,32 @@ export function parseCancellations(html) {
     reason: text('Reason'),
     avgScorecard: num('Avg. Scorecard'),
     lastScorecard: text('Last Scorecard'),
-    within60: text('Cancelled within 60'),
+    within60: { tests: ['Cancelled within 60'], as: 'flag' },
     notes: text('Notes'),
   });
   const list = r.rows.filter((x) => x.cancelledOn).map((x) => ({
     ...x,
     reason: x.reason || 'Not given',
     lastScore: toNumber((/^\s*(\d(?:\.\d+)?)/.exec(x.lastScorecard || '') || [])[1]),
-    within60: truthy(x.within60),
   }));
-  return { list, missing: r.missing };
+  // MaidCentral's own summaries for the same range: reasons by how long the customer had been
+  // with us (its tenure buckets), cancellations by team, and the 60-day count (table foot).
+  const byReason = gs.find((t) => t.id === 'tblTicketSummary') || gs.find((t) => findColumn(t.columns, 'Reason') >= 0 && t.columns.some((c) => /months|years/i.test(c)) && t !== g);
+  const byTeam = gs.find((t) => t.id === 'tblTeamSummary') || gs.find((t) => findColumn(t.columns, 'Team') >= 0 && t.columns.length <= 4);
+  let summary = null;
+  if (byReason) {
+    const buckets = byReason.columns.map((c, j) => [c, j]).filter(([c, j]) => j > 0 && /months|years/i.test(c));
+    const total = findColumn(byReason.columns, 'Total');
+    const reasons = byReason.rows.filter((l) => clean(l[0])).map((l) => ({ reason: clean(l[0]), count: toNumber(l[total]) || 0, tenures: Object.fromEntries(buckets.map(([c, j]) => [c, toNumber(l[j]) || 0])) }));
+    const w60 = findColumn(g.columns, 'Cancelled within 60');
+    summary = {
+      buckets: buckets.map(([c]) => c),
+      reasons,
+      teams: byTeam ? byTeam.rows.filter((l) => clean(l[0])).map((l) => ({ team: clean(l[0]), count: toNumber(l[1]) || 0 })) : null,
+      within60: w60 >= 0 && g.totals[0] ? toNumber(g.totals[0][w60]) : null,
+    };
+  }
+  return { list, summary, missing: r.missing };
 }
 
 // Customer Stats: every customer, active or not.
