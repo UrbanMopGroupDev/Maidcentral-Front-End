@@ -151,6 +151,16 @@ browser ── /auth/*, /api/* ──> server (Express) ── your MaidCentral 
     minutes before the next, and every suggested time (Place a customer, Reschedule,
     Call-outs, Optimization) allows the drive or 15 minutes, whichever is longer. The
     "No time to drive" check uses the same rule.
+  - Reports & KPIs (`server/src/reports.js`, page `/reports`, `/api/reports`): revenue,
+    gross margin, revenue per cleaner-hour, utilization, recurring customers (active, new,
+    stopped, churn, at risk now), cleaners (worked, started, left, turnover), skipped visits,
+    scorecard average and revenue booked for the next 4 weeks, for a period compared with the
+    one before (a month with the month before), and month by month (6 or 12 months). From
+    the Dispatch Board (prices, statuses, allowed hours), the schedule's shifts (scheduled
+    cleaner-hours), the employee list and scorecards. Costs (labour per scheduled hour,
+    payroll on-cost, supplies and fees as % of revenue, target margin) are the office's own
+    assumptions, kept in the browser; MaidCentral's payroll isn't read. Every formula is
+    written out on the page (How it's worked out), and every list exports to CSV.
   - Double bookings (`server/src/conflicts.js`, Openings › Double bookings tab,
     `/api/conflicts`): two real bookings on the same team whose times overlap, and
     back-to-back bookings with less time between them than the drive (road times). Read

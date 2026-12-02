@@ -92,6 +92,13 @@ async function employeesFor(mc, date, iso, shifts) {
 // day's list although it has jobs that day, which showed as "Team 4804".
 const teamsSeen = perSession(); // McSession -> Map(teamId -> team)
 
+// One day's shifts (who is scheduled, on which team, from when to when, absent or not).
+// Shares the copy dayData keeps, so reports and screens read each day once.
+export function dayShifts(mc, iso) {
+  const past = Date.parse(`${iso}T00:00:00Z`) < Date.now() - DAY;
+  return cached(mc, `shifts:${iso}`, past ? FRESH.past : FRESH.schedule, () => mc.getJson('/Schedule/Read', { date: mcDay(iso), view: 'HalfHourView' }));
+}
+
 // The jobs on these days, read from MaidCentral now (not from the copy kept for a few
 // minutes), and the kept copies replaced so every screen sees the change.
 export async function freshJobs(mc, isos) {

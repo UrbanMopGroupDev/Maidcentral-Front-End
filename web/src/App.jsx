@@ -14,6 +14,7 @@ import Optimize from './Optimize.jsx';
 import Reschedule from './Reschedule.jsx';
 import Prices from './Prices.jsx';
 import Scorecards from './Scorecards.jsx';
+import Reports from './Reports.jsx';
 import HubConnection from './HubConnection.jsx';
 import { BrandMark } from './Layout.jsx';
 import { CURRENT } from './brands.js';
@@ -62,6 +63,7 @@ export default function App() {
   else if (pathname === '/openings') page = <Openings key={query} onError={onError} initialTab={new URLSearchParams(query).get('tab') || 'plan'} />;
   else if (pathname === '/callouts') page = <Callouts onError={onError} />;
   else if (pathname === '/scorecards') page = <Scorecards onError={onError} />;
+  else if (pathname === '/reports') page = <Reports onError={onError} go={go} />;
   else if (pathname === '/prices') page = <Prices onError={onError} />;
   else if (pathname === '/sales-hub') page = <HubConnection />;
   else if (pathname === '/reschedule') page = <Reschedule onError={onError} />;

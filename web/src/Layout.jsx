@@ -18,6 +18,10 @@ export const NAV = [
     ],
   },
   {
+    section: 'Business',
+    items: [{ path: '/reports', label: 'Reports & KPIs', icon: 'chart' }],
+  },
+  {
     section: 'People',
     items: [
       { path: '/search', label: 'Customers', icon: 'home' },
