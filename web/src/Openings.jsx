@@ -530,6 +530,7 @@ function HomeSearch({ value, onPick }) {
 }
 
 const OFTEN = { 1: 'every week', 2: 'every other week', 4: 'every 4 weeks' };
+const REPEAT = { 1: 'Every', 2: 'Every other', 4: 'Every 4th' };
 
 function PlaceResults({ result, onOpen, onFillIn, fillFor }) {
   const firstOther = result.results.findIndex((r) => r.exact === false);
@@ -541,13 +542,18 @@ function PlaceResults({ result, onOpen, onFillIn, fillFor }) {
       {result.results.map((r, i) => {
         const c = teamColor({ name: r.team, color: r.color });
         const divider = i > 0 && i === firstOther ? <div key={`d${i}`} className="place-divider">More frequent spots (only if none of the above work: the other weeks stay open)</div> : null;
+        const first = r.weeks === 0 ? r.dates[0] : r.firstDate || r.dates[0];
+        // The next visits after the first one that are really free.
+        const next = r.weeks === 0 ? [] : r.dates.filter((d) => d > first && !(r.takenOn || []).some((t) => t.date === d)).slice(0, 2);
         const later = r.firstDate && r.weeks > 0 ? Math.round((Date.parse(`${r.firstDate}T00:00:00Z`) - Date.now()) / 86_400_000) : 0;
         return (
           <Fragment key={r.id}>
           {divider}
           <div className={`slot place clickable ${i === 0 ? 'best' : ''} ${r.exact === false ? 'other' : ''} ${fillFor === r.id ? 'filling' : ''}`} onClick={() => onOpen(r)} title="Open in the 4-week plan">
-            <div className="slot-when">
-              <b>{r.weeks === 0 ? `${r.weekday.slice(0, 3)} ${shortDate(r.dates[0])}` : `${r.weekday}s`}</b>
+            <div className="slot-when place-when">
+              <span className="place-date-label">{r.weeks === 0 ? 'One visit' : 'First visit'}</span>
+              <b className="place-date">{longDate(first)}</b>
+              {r.weeks > 0 && <span className="place-repeat">{REPEAT[r.weeks]} {r.weekday}</span>}
               <span>{r.arrive} – {r.done}</span>
               <span className="muted small">free {r.label}</span>
             </div>
@@ -565,8 +571,8 @@ function PlaceResults({ result, onOpen, onFillIn, fillFor }) {
                 </span>
               )}
             </div>
-            <span className="slot-gap muted small">
-              {r.weeks === 0 ? `one visit on ${shortDate(r.dates[0])}` : `first visit ${shortDate(r.firstDate || r.dates[0])}${r.dates.filter((d) => d > (r.firstDate || r.dates[0]) && !(r.takenOn || []).some((t) => t.date === d)).slice(0, 1).map((d) => `, then ${shortDate(d)}`).join('')}`}
+            <span className="slot-gap small">
+              {next.length > 0 && <span className="place-next">Then {next.map(shortDate).join(', ')}</span>}
               {onFillIn && r.weeks > 0 && later > 6 && (
                 <button type="button" className="btn ghost sm fill-btn" onClick={(e) => (e.stopPropagation(), onFillIn(r))}>
                   Fit in a one-time clean before {shortDate(r.firstDate)}
