@@ -363,10 +363,83 @@ export function uniqueSets(sets) {
   return [...m.values()];
 }
 
+// A customer is only lost after this many days without a clean (the same rule as UrbanMop's
+// KPI scorecard): a skip, a pause or a long gap between cleans is not a loss.
+export const GRACE_DAYS = 90;
+
+// The raw counts above only see visits in the 5 weeks before each date, so on their own they
+// count a customer who skips a few cleans (or cleans every 6 or 8 weeks, or monthly while away)
+// as lost, and date a loss to the month their last visit fell out of the window, not the month
+// they cancelled. Settling fixes both, per customer, before churn is counted:
+// - Gaps: missing from a count but counted again within GRACE_DAYS → a customer throughout.
+// - Booked: missing from the last count but with a next clean booked now (Customer Stats), and
+//   no more than GRACE_DAYS between their last clean and that next one → still a customer.
+// - Date of the loss: a customer who is lost and has a recurring cancellation recorded around
+//   then (Cancelled Service) is lost on that date: an October cancellation is October churn.
+// points: [{ date, members }] in date order; cancellations: Cancelled Service rows; customers:
+// Customer Stats rows ({ name, lastCleaning, nextCleaning }); today: ISO date.
+export function settleMembers(points, { cancellations = [], customers = [], today = null } = {}) {
+  if (!points?.length) return points || [];
+  const n = points.length;
+  const members = points.map((p) => new Map(p.members));
+  const keys = new Set(points.flatMap((p) => [...p.members.keys()]));
+  const stats = new Map();
+  for (const c of customers || []) {
+    const k = R.personKey(c.name);
+    if (k) stats.set(k, [...(stats.get(k) || []), c]);
+  }
+  const cancels = new Map();
+  for (const c of cancellations || []) {
+    const k = R.personKey(c.customer);
+    if (k && c.cancelledOn && R.intervalOf(c.frequency)) cancels.set(k, [...(cancels.get(k) || []), c.cancelledOn]);
+  }
+  const copy = (k, from, extra) => ({ ...members[from].get(k), ...extra });
+  for (const k of keys) {
+    const at = () => members.map((m) => m.has(k));
+    // Booked now: still a customer at the last count.
+    if (today && !members[n - 1].has(k)) {
+      const seen = at().lastIndexOf(true);
+      const next = (stats.get(k) || [])
+        .filter((c) => c.nextCleaning && c.nextCleaning >= today)
+        .find((c) => daysBetween(c.lastCleaning || points[seen].date, c.nextCleaning) <= GRACE_DAYS);
+      if (next) members[n - 1].set(k, copy(k, seen, { bookedNext: next.nextCleaning }));
+    }
+    // Gaps of up to GRACE_DAYS between counts: a customer throughout.
+    let present = at();
+    let last = -1;
+    for (let i = 0; i < n; i++) {
+      if (!present[i]) continue;
+      if (last >= 0 && i - last > 1 && daysBetween(points[last].date, points[i].date) <= GRACE_DAYS) {
+        for (let j = last + 1; j < i; j++) members[j].set(k, copy(k, last, { onBreak: true }));
+      }
+      last = i;
+    }
+    // Each loss (counted, then not at the next count) dated by its recorded cancellation.
+    present = at();
+    const dates = cancels.get(k) || [];
+    for (let e = 0; e < n - 1; e++) {
+      if (!present[e] || present[e + 1]) continue;
+      const from = addDays(points[e].date, -(BASE_WINDOW - 1));
+      const to = addDays(points[e + 1].date, 31);
+      const on = dates.filter((d) => d >= from && d <= to).sort().pop();
+      if (!on) continue;
+      let start = e;
+      while (start > 0 && present[start - 1]) start--;
+      // Cancelled before this count: lost in the month of the cancellation, not the next one.
+      // (Never earlier than their first count, so a customer who joined still shows joining.)
+      for (let j = e; j > start && points[j].date >= on; j--) members[j].delete(k);
+      // Cancelled after the count that first missed them: still a customer until that date.
+      for (let j = e + 1; j < n && !present[j] && points[j].date < on; j++) members[j].set(k, copy(k, e, { cancelledOn: on }));
+    }
+  }
+  return points.map((p, i) => ({ ...p, members: members[i] }));
+}
+
 // Base counts and the change between one count and the next. points: [{ label, date, members }]
 // Churn = customers who left ÷ customers at the count before. Of those who joined, "returning"
 // were customers at an earlier count (back after a break); of those who left, "came back" are
-// customers again at a later count, so churn "not back" leaves out breaks.
+// customers again at a later count, so churn "not back" leaves out breaks. Points are settled
+// (settleMembers) first, so a break shorter than GRACE_DAYS is neither a loss nor a return.
 export function baseTrend(points) {
   const out = [];
   let prev = null;
@@ -1278,6 +1351,8 @@ export async function reportSection(mc, section, q = {}) {
       .filter(Boolean);
   };
   let body;
+  // Counts settled per customer (skips and breaks bridged, losses dated by their cancellation).
+  const settled = (points, cancels, base) => (points ? settleMembers(points, { cancellations: cancels?.list || [], customers: base?.customers || [], today }) : points);
   // Unique recurring customers at month ends (5 weeks of Gross Profit by Service Set each).
   const monthPointsLoaded = async (span) => {
     const points = basePoints(monthBlocks(today, span), today);
@@ -1308,22 +1383,25 @@ export async function reportSection(mc, section, q = {}) {
   } else if (section === 'churn') {
     const span = [12, 24].includes(Number(q.span)) ? Number(q.span) : 24;
     const blocks2 = monthBlocks(today, span);
-    const [points, cancels, salesMonths, jobs] = await Promise.all([
+    const [raw, cancels, salesMonths, jobs, base] = await Promise.all([
       monthPointsLoaded(span),
       t('Cancelled Service', R.cancellations(mc, addDays(blocks2[0].from, -60), today)),
       t('Sales KPI (by month)', Promise.all(blocks2.map((b) => R.sales(mc, b.from, b.to < today ? b.to : today).then((x) => ({ ...b, items: x.items }))))),
       t('Job Count Status by Date', R.jobDays(mc, addDays(blocks2[0].from, -31), yesterday)),
+      t('Customer Stats', R.customerBase(mc)),
     ]);
+    const points = settled(raw, cancels, base);
     body = { ...buildChurnAudit({ points, cancels, salesMonths, jobs }, { since: /^\d{4}-\d{2}$/.test(q.since || '') ? q.since : null }), span };
   } else if (section === 'recurring') {
     const by = q.by === 'week' ? 'week' : 'month';
     const span = by === 'week' ? ([13, 26, 52].includes(Number(q.span)) ? Number(q.span) : 26) : ([12, 24, 36, 60].includes(Number(q.span)) ? Number(q.span) : 12);
     const pointsP = by === 'week' ? weekPointsLoaded(span) : monthPointsLoaded(span);
-    const [points, cancels] = await Promise.all([pointsP, t('Cancelled Service', R.cancellations(mc, addDays(today, by === 'week' ? -7 * (span + 6) : -31 * (span + 2)), today))]);
+    const [raw, cancels, base] = await Promise.all([pointsP, t('Cancelled Service', R.cancellations(mc, addDays(today, by === 'week' ? -7 * (span + 6) : -31 * (span + 2)), today)), t('Customer Stats', R.customerBase(mc))]);
+    const points = settled(raw, cancels, base);
     while (points.length > 1 && !points[0].members.size) points.shift(); // before MaidCentral had any
     body = { ...buildRecurring({ points, cancels }, { by }), span };
   } else if (section === 'overview') {
-    const [jobs, staff, staffPrev, sales, salesPrev, cancels, cancelsNow, future, turnover, scores, plan, points] = await Promise.all([
+    const [jobs, staff, staffPrev, sales, salesPrev, cancels, cancelsNow, future, turnover, scores, plan, points, base] = await Promise.all([
       t('Job Count Status by Date', R.jobDays(mc, minDate(Q.from, P.from), P.to)),
       t('Employee Stats', R.cleanerStats(mc, P.from, P.to)),
       t('Employee Stats (period before)', R.cleanerStats(mc, Q.from, Q.to)),
@@ -1336,8 +1414,9 @@ export async function reportSection(mc, section, q = {}) {
       t('Scorecard Results', scorecards(mc, { from: P.from, to: P.to })),
       t('Revenue Production Planning', R.planning(mc, today, addDays(today, 29))),
       basePointsLoaded(),
+      t('Customer Stats', R.customerBase(mc)),
     ]);
-    body = buildOverview({ jobs, staff, staffPrev, sales, salesPrev, cancels, cancelsNow, future, turnover, scores, plan, basePoints: points }, ctx);
+    body = buildOverview({ jobs, staff, staffPrev, sales, salesPrev, cancels, cancelsNow, future, turnover, scores, plan, basePoints: settled(points, cancels, base) }, ctx);
   } else if (section === 'money') {
     const [jobs, staff, staffPrev, sm, byWeek, past, future, plan] = await Promise.all([
       t('Job Count Status by Date', R.jobDays(mc, minDate(Q.from, trendFrom), P.to > yesterday ? P.to : yesterday)),
@@ -1369,7 +1448,7 @@ export async function reportSection(mc, section, q = {}) {
       t('Gross Profit by Service Set (last 60 days)', R.serviceSets(mc, addDays(today, -60), yesterday)),
       basePointsLoaded(),
     ]);
-    body = buildCustomers({ base, cancels, cancelsNow, firsts, sets, basePoints: points }, ctx);
+    body = buildCustomers({ base, cancels, cancelsNow, firsts, sets, basePoints: settled(points, cancels, base) }, ctx);
   } else if (section === 'cleaners') {
     const [staff, staffPrev, sm, jobs, turnover, cohorts] = await Promise.all([
       t('Employee Stats', R.cleanerStats(mc, P.from, P.to)),
