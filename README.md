@@ -163,7 +163,11 @@ browser ── /auth/*, /api/* ──> server (Express) ── your MaidCentral 
       first month with visits) or week by week (13–52 weeks): each customer counted once if
       they have a recurring service with a visit in the 5 weeks before; joined (new or
       returning), left (and whether they came back), monthly churn (left ÷ customers at the
-      start of the month, and "not back"), the frequency mix and weekly value, with names.
+      start of the month, and "not back"). A customer is only lost after 90 days without a
+      clean: skips, pauses and long gaps (counted again within 90 days, or with the next clean
+      booked within 90 days of the last, from Customer Stats) aren't losses, and a loss with a
+      recurring cancellation recorded counts in the month of the cancellation. Also the
+      frequency mix and weekly value, with names.
       Why customers leave: month by month, customers who left with or without a recurring
       cancellation recorded and whether they came back; cancellations with "Other" or no
       reason, whose customer was still a customer 5 weeks later (a change recorded as a

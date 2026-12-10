@@ -75,7 +75,7 @@ export default function ChurnAudit({ onError }) {
         <Table title="Losses by who signed the customer up" help={"Sales KPI's \"created by\" on each recurring loss: the person who created that customer's quote. It shows whose customers left, not who recorded the cancellation (MaidCentral doesn't show that)."} file="losses-by-who-signed-up" rows={people} limit={12} cols={[{ key: 'name', label: 'Person' }, ...groupCols]} />
       </Charts>
       {d.problems?.length > 0 && <Card title="Not read"><p className="small">{d.problems.map((p) => `${p.report}: ${p.message}`).join('; ')}</p></Card>}
-      <SectionTitle help="Customers who left: no recurring service with a visit (done, skipped or booked) in the 5 weeks before the month end. Cancellations: MaidCentral's Cancelled Service, recurring service sets only.">How this is worked out</SectionTitle>
+      <SectionTitle help="Customers who left: lost after 90 days without a clean and nothing booked, in the month of their cancellation if one was recorded (see How churn is calculated above). Cancellations: MaidCentral's Cancelled Service, recurring service sets only.">How this is worked out</SectionTitle>
     </div>
   );
 }
