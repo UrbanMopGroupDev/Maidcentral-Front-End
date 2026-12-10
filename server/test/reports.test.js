@@ -5,7 +5,7 @@ import * as P from './fixtures/mc-pages.js';
 import {
   previousPeriod, monthBlocks, periodOf, jobsSummary, staffSummary, tenureOf, cancellationSummary,
   recurringBook, setRates, turnoverSummary, capacitySummary, buildOverview, buildCustomers, buildSales, buildCleaners, buildQuality, buildPricing,
-  reportSection, recurringMembers, basePoints, baseTrend, baseSummary, weekPoints, uniqueSets, buildRecurring, noteTag, buildChurnAudit,
+  reportSection, recurringMembers, basePoints, baseTrend, baseSummary, settleMembers, weekPoints, uniqueSets, buildRecurring, noteTag, buildChurnAudit,
   consistencySummary, buildQualityTrend,
 } from '../src/reports.js';
 
@@ -285,6 +285,56 @@ test('monthly churn: left ÷ customers at the start, with returning customers an
   // Full months only (not the partial "now"): 2 left of 4 + 0 of 3 + 0 of 4 = 2 / 11.
   assert.deepEqual([b.churn.average, b.churn.averageNotBack, b.churn.steps, b.churn.last.label, b.churn.last.churn], [18.2, 9.1, 3, 'Sep', 0]);
   assert.deepEqual([b.returning, b.brandNew, b.cameBack], [1, 2, 1]);
+});
+
+test('churn: skips, breaks and long gaps are not losses; a loss is dated by its cancellation', () => {
+  const set = ([customer, frequency = 'Every Two Weeks']) => ({ customer, frequency, fee: 200 });
+  const pt = (month, date, names, partial = false) => ({ label: month, month, date, partial, members: recurringMembers(names.map((x) => set([].concat(x)))) });
+  // Raw counts (a visit in the 5 weeks before each date), as MaidCentral's report gives them:
+  // - Ann, Ben, Cal cancelled in October (10/12, 10/29, 10/27) but had a visit in the window to Oct 31.
+  // - Dee cancelled 11/9 after her last visit in October: a November loss.
+  // - Eve skipped two cleans in November and was cleaned again in December.
+  // - Fay is skipping: nothing since 10/20, next clean booked 12/15.
+  // - Gus cleans every 8 weeks: missing from the end of October only.
+  // - Hal is away six months: last clean 10/25, next booked in April; no cancellation recorded.
+  // - Ivy's visits stopped with no cancellation and nothing booked.
+  // - Jo changed frequency (MaidCentral recorded a cancellation on 10/15) and kept going.
+  // - Kim and Lou stayed throughout.
+  const all = ['Ann', 'Ben', 'Cal', 'Dee', 'Eve', 'Fay', 'Hal', 'Ivy', 'Jo', 'Kim', 'Lou'].map((x) => `${x} Example`);
+  const gus = ['Gus Example', 'Every Eight Weeks'];
+  const without = (...out) => all.filter((x) => !out.includes(x.split(' ')[0]));
+  const raw = [
+    pt('Sep 2026', '2026-09-30', [...all, gus]),
+    pt('Oct 2026', '2026-10-31', all),
+    pt('Nov 2026', '2026-11-30', [...without('Ann', 'Ben', 'Cal', 'Dee', 'Eve', 'Fay', 'Hal', 'Ivy'), gus]),
+    pt('Now', '2026-12-09', [...without('Ann', 'Ben', 'Cal', 'Dee', 'Fay', 'Hal', 'Ivy'), gus], true),
+  ];
+  const cancellations = [['Ann', '2026-10-12'], ['Ben', '2026-10-29'], ['Cal', '2026-10-27'], ['Dee', '2026-11-09'], ['Jo', '2026-10-15']]
+    .map(([x, cancelledOn]) => ({ customer: `${x} Example`, cancelledOn, frequency: 'Every Two Weeks' }));
+  const customers = [
+    { name: 'Fay Example', lastCleaning: '2026-10-20', nextCleaning: '2026-12-15' },
+    { name: 'Hal Example', lastCleaning: '2026-10-25', nextCleaning: '2027-04-10' },
+  ];
+  const names = (list) => list.map((x) => x.customer.split(' ')[0]).sort();
+
+  // Unsettled, as before the fix: October cancellations, skips and Gus all show up wrongly.
+  const before = baseTrend(raw);
+  assert.deepEqual(names(before[1].leftList), ['Gus']);
+  assert.deepEqual(names(before[2].leftList), ['Ann', 'Ben', 'Cal', 'Dee', 'Eve', 'Fay', 'Hal', 'Ivy']);
+
+  const points = settleMembers(raw, { cancellations, customers, today: '2026-12-10' });
+  const t = baseTrend(points);
+  assert.deepEqual(names(t[1].leftList), ['Ann', 'Ben', 'Cal'], 'October: the October cancellations');
+  assert.deepEqual(names(t[2].leftList), ['Dee', 'Hal', 'Ivy'], 'November: no skips, no every-8-weeks customer');
+  assert.deepEqual([t[1].start, t[1].churn, t[2].start, t[2].churn], [12, 25, 9, 33.3]);
+  assert.deepEqual(names(t[3].joinedList), [], 'Eve coming back after a skip is not a new or returning customer');
+  assert.deepEqual([t[2].customers, t[3].customers], [6, 6], 'Eve, Fay, Gus, Jo, Kim and Lou are customers at the end of November and now');
+  assert.ok(points[3].members.get('example fay').bookedNext, 'Fay counts now because her next clean is booked');
+
+  // Back after more than 90 days: a loss, then a returning customer.
+  const long = settleMembers([pt('Jun', '2026-06-30', ['Max Example']), pt('Jul', '2026-07-31', []), pt('Aug', '2026-08-31', []), pt('Sep', '2026-09-30', []), pt('Oct', '2026-10-31', ['Max Example'])], {});
+  const lt = baseTrend(long);
+  assert.deepEqual([lt[1].left, lt[4].returning], [1, 1]);
 });
 
 test('months before MaidCentral has data are not problems; later unreadable months are', async () => {
