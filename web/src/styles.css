@@ -1106,3 +1106,7 @@ table.data th.num.sortable button { justify-content: flex-end; }
   .kpi-charts { grid-template-columns: 1fr; }
   .hbars li { grid-template-columns: minmax(80px, 40%) 1fr auto; }
 }
+
+/* Place a customer: the warning shown when searching more than 4 weeks ahead. */
+.look-warn { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0; }
+.look-warn ul { margin: 4px 0 0; padding-left: 18px; display: grid; gap: 3px; }

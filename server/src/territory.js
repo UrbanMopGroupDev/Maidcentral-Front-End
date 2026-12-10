@@ -802,7 +802,7 @@ export async function searchHomes(mc, text) {
 //   days: optional weekdays ("Tuesday,Thursday"); part: any | morning | afternoon
 //   before: one-time cleans only before this date (to fit a customer in before their
 //   first regular visit); maxDrive: leave out openings needing more extra driving (minutes)
-export async function placeCustomer(mc, { from, zip, zone, home, homeName, homeCustomer, homeStreet, homeCity, homeZip, lat, lng, address, frequency = '2', hours = 2, days = '', part = 'any', before, maxDrive, dayStart, dayEnd }) {
+export async function placeCustomer(mc, { from, weeks: lookWeeks = 4, zip, zone, home, homeName, homeCustomer, homeStreet, homeCity, homeZip, lat, lng, address, frequency = '2', hours = 2, days = '', part = 'any', before, maxDrive, dayStart, dayEnd }) {
   const homes = await book(mc);
   const zs = await zones(mc);
   let target = null;
@@ -854,7 +854,22 @@ export async function placeCustomer(mc, { from, zip, zone, home, homeName, homeC
   if (!target) throw new McError('input', 'Enter a ZIP code, an area, or an existing home to place the customer near.');
   const want = Number(frequency);
   const need = Math.round(Math.min(Math.max(Number(hours) || 2, 0.5), 8) * 60);
-  const o = await openings(mc, { from, minHours: Math.max(need / 60, 0.5), dayStart, dayEnd });
+  // How far to search: 4 weeks (the 4-week plan), or 8 or 12 when asked. Every extra 4 weeks
+  // is read day by day from MaidCentral like the first 4 (same detail, same freshness), one
+  // block after another so MaidCentral isn't hit all at once.
+  const blocks = [8, 12].includes(Number(lookWeeks)) ? Number(lookWeeks) / 4 : 1;
+  const start0 = from || mondayOf(localToday());
+  const sets = [];
+  for (let k = 0; k < blocks; k++) {
+    const f = k ? new Date(Date.parse(`${start0}T00:00:00Z`) + k * 28 * DAY).toISOString().slice(0, 10) : start0;
+    sets.push(await openings(mc, { from: f, minHours: Math.max(need / 60, 0.5), dayStart, dayEnd }));
+  }
+  const o = sets[0];
+  const searchedUntil = new Date(Date.parse(`${start0}T00:00:00Z`) + (blocks * 28 - 1) * DAY).toISOString().slice(0, 10);
+  // A recurring spot is the same spot in every block (same id): keep the earliest block's copy
+  // that has a free first visit. One-time dates come from every block.
+  const recurring = new Map();
+  for (const set of sets) for (const x of set.openings) if (x.weeks > 0 && (!recurring.has(x.id) || (!recurring.get(x.id).firstDate && x.firstDate))) recurring.set(x.id, x);
   const base = await office(mc, homes);
   await learnPlaces(homes, base, [target]);
   const back = returnBy();
@@ -884,7 +899,7 @@ export async function placeCustomer(mc, { from, zip, zone, home, homeName, homeC
   const today = localToday();
   const candidates =
     want === 0
-      ? o.openings.flatMap((x) =>
+      ? sets.flatMap((set) => set.openings).flatMap((x) =>
         x.dates
           .filter((d) => !(x.takenOn || []).some((t) => t.date === d))
           .map((d, k) => ({ ...x, id: `${x.id}-${d}`, dates: [d], legs: x.legs.filter((l) => l.date === d).length ? x.legs.filter((l) => l.date === d) : [x.legs[k]].filter(Boolean), fit: 'One-time', weeks: 0 }))
@@ -892,7 +907,7 @@ export async function placeCustomer(mc, { from, zip, zone, home, homeName, homeC
       )
       : // A recurring customer only goes in an opening that recurs at least as often (a
         // weekly customer needs a weekly spot), with a first date that's really free.
-        o.openings.filter((x) => x.weeks > 0 && x.firstDate && x.weeks <= (want || 4));
+        [...recurring.values()].filter((x) => x.firstDate && x.weeks <= (want || 4));
   const limitDrive = Number(maxDrive) > 0 ? Number(maxDrive) : null;
   const ranked = candidates
     .filter((x) => !(want === 0 && before) || x.dates[0] < before)
@@ -979,5 +994,5 @@ export async function placeCustomer(mc, { from, zip, zone, home, homeName, homeC
     if (dropped.length) results.get(mc)?.clear(); // the 4-week plan is rebuilt on its next read
   }
   const kept = ranked.filter((r) => !dropped.some((x) => x.id === r.id)).slice(0, 25);
-  return { target: { ...target, label }, frequency: want, hours: need / 60, returnBy: hhmm(back), office: { address: base.address, located: Boolean(base.lat) }, before: want === 0 && before ? before : null, maxDrive: limitDrive, lookahead: o.lookahead, checkedLive: live, justBooked: dropped, results: kept };
+  return { target: { ...target, label }, frequency: want, hours: need / 60, returnBy: hhmm(back), office: { address: base.address, located: Boolean(base.lat) }, before: want === 0 && before ? before : null, maxDrive: limitDrive, lookahead: o.lookahead, weeks: blocks * 4, searchedUntil, checkedLive: live, justBooked: dropped, results: kept };
 }

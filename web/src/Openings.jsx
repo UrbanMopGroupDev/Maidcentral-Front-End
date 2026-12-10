@@ -588,7 +588,7 @@ function PlaceResults({ result, onOpen, onFillIn, fillFor }) {
 }
 
 function PlaceCustomer({ from, zones, onError, onOpen }) {
-  const [form, setForm] = useState({ where: 'address', zip: '', zone: '', home: '', frequency: '2', hours: '2', part: 'any', maxDrive: '' });
+  const [form, setForm] = useState({ where: 'address', zip: '', zone: '', home: '', frequency: '2', hours: '2', part: 'any', maxDrive: '', weeks: '4' });
   const [addr, setAddr] = useState(null);
   const [homePick, setHomePick] = useState(null);
   const [days, setDays] = useState([]);
@@ -598,7 +598,7 @@ function PlaceCustomer({ from, zones, onError, onOpen }) {
   const [error, setError] = useState(null);
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
   const query = (extra = {}) => {
-    const q = { from, frequency: form.frequency, hours: form.hours, part: form.part, days: days.join(','), ...extra };
+    const q = { from, weeks: form.weeks, frequency: form.frequency, hours: form.hours, part: form.part, days: days.join(','), ...extra };
     if (form.maxDrive) q.maxDrive = form.maxDrive;
     if (form.where === 'address' && addr) Object.assign(q, { lat: addr.lat, lng: addr.lng, address: addr.label });
     if (form.where === 'zip') q.zip = form.zip;
@@ -675,6 +675,13 @@ function PlaceCustomer({ from, zones, onError, onOpen }) {
             <option value="45">Up to 45 min</option>
           </select>
         </label>
+        <label className="field"><span>Search ahead</span>
+          <select value={form.weeks} onChange={set('weeks')}>
+            <option value="4">4 weeks</option>
+            <option value="8">8 weeks</option>
+            <option value="12">12 weeks</option>
+          </select>
+        </label>
         <div className="field"><span>Days the customer can do</span>
           <div className="daychips">
             {DAYS.map((d) => (
@@ -684,12 +691,26 @@ function PlaceCustomer({ from, zones, onError, onOpen }) {
         </div>
         <button className="btn primary" type="submit" disabled={busy}>{busy ? 'Finding…' : 'Find the best openings'}</button>
       </form>
+      {form.weeks !== '4' && (
+        <div className="callout warn small look-warn">
+          <Icon name="alert" size={15} />
+          <div>
+            <b>Searching {form.weeks} weeks ahead: what to know</b>
+            <ul>
+              <li><b>Slower.</b> Each extra 4 weeks is read day by day from MaidCentral, so the search can take {form.weeks === '8' ? 'about twice' : 'about three times'} as long the first time (often a minute or more).</li>
+              <li><b>More load on MaidCentral.</b> Searching far ahead a lot can slow MaidCentral down for everyone in the office. Use it when 4 weeks has nothing that works.</li>
+              <li><b>Further out is less certain.</b> The results match MaidCentral as it is right now, but time off, team changes and cancellations further out often aren't entered yet. The first visit is re-checked live just before results show; check the date in MaidCentral when you book.</li>
+            </ul>
+          </div>
+        </div>
+      )}
       <ErrorNote error={error} />
+      {busy && form.weeks !== '4' && <div className="loading-card"><b>Searching {form.weeks} weeks of the schedule…</b><span className="muted small">This can take a minute or more. Please keep this page open.</span></div>}
       {busy && <Skeleton rows={5} height={64} />}
       {result && !busy && (
         <>
           <p className="muted small">
-            Best openings for <b>{result.target.label}</b>, ranked by extra driving, {result.frequency === 0 ? 'how soon' : 'frequency'} and length. Times include driving from the job before, and to the next job or back to the office by {result.returnBy}.
+            Best openings for <b>{result.target.label}</b>, ranked by extra driving, {result.frequency === 0 ? 'how soon' : 'frequency'} and length{result.searchedUntil ? <>, searched through <b>{longDate(result.searchedUntil)}</b> ({result.weeks} weeks)</> : null}. Times include driving from the job before, and to the next job or back to the office by {result.returnBy}.
             {result.frequency !== 0 && result.lookahead && <> Checked against moved and one-time bookings already in MaidCentral through {shortDate(result.lookahead.until)}.</>}
             {result.checkedLive && <> Each first visit was re-checked live in MaidCentral just now.</>}
           </p>

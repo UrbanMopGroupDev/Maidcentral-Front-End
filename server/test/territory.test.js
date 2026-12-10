@@ -217,6 +217,20 @@ test('place by address, warn about later bookings, and fit in a one-time clean b
   assert.ok(tight.results.every((r) => r.extraDriveMin <= 5));
 });
 
+test('place a customer: search 8 weeks ahead when asked', async () => {
+  const four = await placeCustomer(mc, { from: MONDAYS[0], zip: '99203', frequency: '2', hours: 2 });
+  assert.equal(four.weeks, 4);
+  assert.equal(four.searchedUntil, '2026-12-06');
+  const eight = await placeCustomer(mc, { from: MONDAYS[0], zip: '99203', frequency: '2', hours: 2, weeks: '8' });
+  assert.equal(eight.weeks, 8);
+  assert.equal(eight.searchedUntil, '2027-01-03');
+  // The same recurring spot isn't offered twice because it shows up in both 4-week blocks.
+  assert.equal(new Set(eight.results.map((r) => r.id)).size, eight.results.length);
+  assert.deepEqual(eight.results.map((r) => r.id).sort(), four.results.map((r) => r.id).sort());
+  // Anything else is treated as 4 weeks.
+  assert.equal((await placeCustomer(mc, { from: MONDAYS[0], zip: '99203', frequency: '2', hours: 2, weeks: '52' })).weeks, 4);
+});
+
 test('existing homes: anyone in MaidCentral, past or present, each home once, regulars first', async () => {
   const r = await searchHomes(mc, 'North');
   assert.deepEqual(r.homes.map((h) => [h.customer, h.recurring, h.zip]), [['Ann North', true, '99208'], ['Pat North', false, '99203']]);
