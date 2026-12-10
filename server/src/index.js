@@ -27,6 +27,7 @@ import { createHubUser } from './placement/hub-user.js';
 import { createPlacement } from './placement/service.js';
 import { createPlacementRouter } from './placement/api.js';
 import { MemoryPlacementStore, PgPlacementStore } from './placement/store.js';
+import { scheduleChurnCheck } from './churn-check.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const portalUrl = process.env.MC_PORTAL_URL;
@@ -86,6 +87,7 @@ if (tokens.length) {
 }
 await hubUser.init().catch((e) => console.warn('placement: Hub user:', e.message));
 hubUser.start();
+scheduleChurnCheck({ hubUser });
 
 const staticDir = path.join(HERE, '..', '..', 'web', 'dist');
 const app = createApp({
